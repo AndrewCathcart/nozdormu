@@ -1,5 +1,15 @@
 import Anthropic from "@anthropic-ai/sdk";
 import {
+  type AbsenceChannelStore,
+  type AbsenceReader,
+  type AbsenceSheet,
+  createAbsenceChannelStore,
+  createAbsenceFeature,
+  createAbsenceSheet,
+  createClaudeAbsenceReader,
+  createGoogleSheetsApi,
+} from "@nozdormu/absences";
+import {
   createBluePostsFeature,
   createForumReader,
   createSeenPostStore,
@@ -94,6 +104,9 @@ export interface FeatureDeps {
   readonly channelCountdowns: ChannelCountdownStore;
   readonly readSpyglass: SpyglassReader;
   readonly dungeonStore: DungeonStore;
+  readonly readAbsence: AbsenceReader;
+  readonly absenceSheet: AbsenceSheet;
+  readonly absenceChannels: AbsenceChannelStore;
 }
 
 export function createFeatureDeps(
@@ -102,6 +115,7 @@ export function createFeatureDeps(
   rest: REST,
   logger: Pick<Logger, "info" | "warn" | "error">,
 ): FeatureDeps {
+  const anthropic = new Anthropic({ apiKey: config.anthropic.apiKey, maxRetries: 4 });
   return {
     config,
     logger,
@@ -112,10 +126,7 @@ export function createFeatureDeps(
     gameDataStore: createGameDataStore(db),
     gameDataSource: createWagoSource({ fetch, product: foreverProduct }),
     readChat: createDiscordChatReader({ rest, guildId: config.discord.guildId, logger }),
-    writeDigest: createClaudeWriter({
-      client: new Anthropic({ apiKey: config.anthropic.apiKey, maxRetries: 4 }),
-      logger,
-    }),
+    writeDigest: createClaudeWriter({ client: anthropic, logger }),
     drawIllustration: createOpenAiIllustrator({ fetch, apiKey: config.openai.apiKey, logger }),
     now: () => new Date(),
     readStaffPosts: createForumReader({ fetch, forum: euForums.address }),
@@ -125,6 +136,16 @@ export function createFeatureDeps(
     channelCountdowns: createChannelCountdownStore(db),
     readSpyglass: createSpyglassReader({ fetch }),
     dungeonStore: createDungeonStore(db),
+    readAbsence: createClaudeAbsenceReader({ client: anthropic, logger }),
+    absenceSheet: createAbsenceSheet({
+      api: createGoogleSheetsApi({
+        fetch,
+        key: config.absences.serviceAccountKey,
+        now: () => new Date(),
+      }),
+      spreadsheetId: config.absences.officerSheetId,
+    }),
+    absenceChannels: createAbsenceChannelStore(db),
   };
 }
 
@@ -185,6 +206,15 @@ export function createFeatures(deps: FeatureDeps): Feature[] {
     createDungeonFeature({
       readSpyglass: deps.readSpyglass,
       store: deps.dungeonStore,
+      logger: deps.logger,
+    }),
+    createAbsenceFeature({
+      channelId: deps.config.absences.channelId,
+      read: deps.readAbsence,
+      sheet: deps.absenceSheet,
+      watchedChannels: deps.absenceChannels,
+      publish: deps.publish,
+      now: deps.now,
       logger: deps.logger,
     }),
   ];

@@ -274,3 +274,8 @@ export const channelCountdowns = pgTable("channel_countdowns", {
   shownName: text("shown_name"),
   startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const absenceChannels = pgTable("absence_channels", {
+  channelId: text("channel_id").primaryKey(),
+  watchedSince: timestamp("watched_since", { withTimezone: true }).notNull(),
+});

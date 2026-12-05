@@ -30,6 +30,11 @@ export interface Config {
     // The Discord channel Forever news is posted in, such as Blizzard staff forum posts.
     readonly channelId: string;
   };
+  readonly absences: {
+    readonly channelId: string;
+    readonly officerSheetId: string;
+    readonly serviceAccountKey: { readonly clientEmail: string; readonly privateKey: string };
+  };
 }
 
 export type ConfigResult =
@@ -67,6 +72,36 @@ function postgresUrl(name: string): z.ZodString {
   return required(name).refine(isPostgresUrl, { error: `${name} must be a postgres:// URL.` });
 }
 
+const serviceAccountJson = z.object({
+  client_email: z.string().min(1),
+  private_key: z.string().min(1),
+});
+
+function serviceAccountKey(name: string) {
+  const invalid = `${name} must be the service account's JSON key.`;
+  return required(name).transform((value, context) => {
+    let json: unknown;
+    try {
+      json = JSON.parse(value);
+    } catch {
+      context.addIssue({ code: "custom", message: invalid });
+      return z.NEVER;
+    }
+    const parsed = serviceAccountJson.safeParse(json);
+    if (!parsed.success) {
+      context.addIssue({ code: "custom", message: invalid });
+      return z.NEVER;
+    }
+    return { clientEmail: parsed.data.client_email, privateKey: parsed.data.private_key };
+  });
+}
+
+function spreadsheetId(name: string): z.ZodString {
+  return required(name).regex(/^[\w-]{25,}$/, {
+    error: `${name} must be the ID from the sheet's link, between /d/ and /edit.`,
+  });
+}
+
 const envSchema = z.object({
   DISCORD_TOKEN: required("DISCORD_TOKEN"),
   DISCORD_APPLICATION_ID: discordId("DISCORD_APPLICATION_ID"),
@@ -78,6 +113,9 @@ const envSchema = z.object({
   DIGEST_CHANNEL_IDS: discordIdList("DIGEST_CHANNEL_IDS"),
   DIGEST_POST_CHANNEL_ID: discordId("DIGEST_POST_CHANNEL_ID"),
   FOREVER_NEWS_CHANNEL_ID: discordId("FOREVER_NEWS_CHANNEL_ID"),
+  GOOGLE_SERVICE_ACCOUNT_KEY: serviceAccountKey("GOOGLE_SERVICE_ACCOUNT_KEY"),
+  OFFICER_SHEET_ID: spreadsheetId("OFFICER_SHEET_ID"),
+  ABSENCES_CHANNEL_ID: discordId("ABSENCES_CHANNEL_ID"),
 });
 
 export function loadConfig(env: Readonly<Record<string, string | undefined>>): ConfigResult {
@@ -102,6 +140,11 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
         postChannelId: parsed.data.DIGEST_POST_CHANNEL_ID,
       },
       foreverNews: { channelId: parsed.data.FOREVER_NEWS_CHANNEL_ID },
+      absences: {
+        channelId: parsed.data.ABSENCES_CHANNEL_ID,
+        officerSheetId: parsed.data.OFFICER_SHEET_ID,
+        serviceAccountKey: parsed.data.GOOGLE_SERVICE_ACCOUNT_KEY,
+      },
     },
   };
 }

@@ -3,10 +3,13 @@ export type {
   AutocompleteQuery,
   ButtonPress,
   ButtonResponse,
+  ChannelPost,
+  ChannelWatcher,
   CommandDefinition,
   CommandInvocation,
   CommandOptionValue,
   CommandReply,
+  DeletedPost,
   Feature,
   SlashCommand,
 } from "./feature.ts";
@@ -17,6 +20,7 @@ export {
   createChannelPublisher,
   createRecentPostReader,
   registerGuildCommands,
+  routeChannelPosts,
   routeInteractions,
 } from "./discord.ts";
 export type {

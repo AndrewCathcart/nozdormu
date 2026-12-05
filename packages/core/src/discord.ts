@@ -5,11 +5,11 @@ import {
   type RESTPostAPIChannelMessageJSONBody,
   type RESTPostAPIInteractionCallbackJSONBody,
 } from "discord-api-types/v10";
-import { type Client, Events, type RawFile, type REST } from "discord.js";
+import { type Client, Events, type Message, type RawFile, type REST } from "discord.js";
 import type { Logger } from "pino";
 import { z } from "zod";
 import type { GuildTarget } from "./command-registration.ts";
-import type { CommandDefinition } from "./feature.ts";
+import type { ChannelPost, ChannelWatcher, CommandDefinition } from "./feature.ts";
 import type { Registry } from "./registry.ts";
 
 // Bulk-overwrites the guild's commands, so commands removed from the code disappear from Discord too.
@@ -113,6 +113,55 @@ export function routeInteractions(
       .catch((error: unknown) => {
         logger.error({ event: "command.reply_failed", commandName, err: error }, "Couldn't reply");
       });
+  });
+}
+
+function channelPostOf(message: Message): ChannelPost {
+  return {
+    id: message.id,
+    channelId: message.channelId,
+    content: message.content,
+    createdAt: message.createdAt,
+    author: {
+      id: message.author.id,
+      username: message.author.username,
+      globalName: message.author.globalName,
+      bot: message.author.bot,
+    },
+    nickname: message.member?.nickname ?? null,
+    fromWebhook: message.webhookId !== null,
+    system: message.system,
+  };
+}
+
+export function routeChannelPosts(
+  client: Client,
+  watchers: readonly ChannelWatcher[],
+  logger: Pick<Logger, "error">,
+): void {
+  const watcherOf = (channelId: string): ChannelWatcher | undefined =>
+    watchers.find((watcher) => watcher.channelId === channelId);
+  const failed =
+    (messageId: string) =>
+    (error: unknown): void => {
+      logger.error(
+        { event: "channel_post.failed", messageId, err: error },
+        "Couldn't pass on a channel post",
+      );
+    };
+
+  client.on(Events.MessageCreate, (message) => {
+    watcherOf(message.channelId)?.posted(channelPostOf(message)).catch(failed(message.id));
+  });
+  client.on(Events.MessageUpdate, (previous, updated) => {
+    watcherOf(updated.channelId)
+      ?.edited(channelPostOf(updated), previous.partial ? undefined : previous.content)
+      .catch(failed(updated.id));
+  });
+  client.on(Events.MessageDelete, (message) => {
+    watcherOf(message.channelId)
+      ?.deleted({ id: message.id, channelId: message.channelId })
+      .catch(failed(message.id));
   });
 }
 

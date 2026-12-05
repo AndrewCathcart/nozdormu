@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "catalog:",
+    "@nozdormu/absences": "workspace:*",
     "@nozdormu/blueposts": "workspace:*",
     "@nozdormu/calendar": "workspace:*",
     "@nozdormu/core": "workspace:*",
