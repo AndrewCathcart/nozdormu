@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   check,
   foreignKey,
   index,
@@ -273,4 +274,21 @@ export const channelCountdowns = pgTable("channel_countdowns", {
   originalName: text("original_name").notNull(),
   shownName: text("shown_name"),
   startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const absenceChannels = pgTable("absence_channels", {
+  channelId: text("channel_id").primaryKey(),
+  watchedSince: timestamp("watched_since", { withTimezone: true }).notNull(),
+});
+
+export const absencePosts = pgTable("absence_posts", {
+  messageId: text("message_id").primaryKey(),
+  channelId: text("channel_id").notNull(),
+  version: timestamp("version", { withTimezone: true }).notNull(),
+  claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull(),
+  attempts: integer("attempts").notNull().default(1),
+  finishedVersion: timestamp("finished_version", { withTimezone: true }),
+  hasRows: boolean("has_rows").notNull().default(false),
+  deleted: boolean("deleted").notNull().default(false),
+  replyId: text("reply_id"),
 });

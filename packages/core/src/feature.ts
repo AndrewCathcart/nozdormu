@@ -48,8 +48,37 @@ export interface SlashCommand {
   readonly press?: (press: ButtonPress) => Promise<ButtonResponse>;
 }
 
+export interface ChannelPost {
+  readonly id: string;
+  readonly channelId: string;
+  readonly content: string;
+  readonly createdAt: Date;
+  readonly editedAt: Date | null;
+  readonly author: {
+    readonly id: string;
+    readonly username: string;
+    readonly globalName: string | null;
+    readonly bot: boolean;
+  };
+  readonly nickname: string | null;
+  readonly fromWebhook: boolean;
+  readonly system: boolean;
+}
+
+export interface DeletedPost {
+  readonly id: string;
+  readonly channelId: string;
+}
+
+export interface ChannelWatcher {
+  readonly channelId: string;
+  readonly seen: (post: ChannelPost) => Promise<void>;
+  readonly deleted: (post: DeletedPost) => Promise<void>;
+}
+
 // Everything a feature adds to the bot. Leave out what it doesn't use.
 export interface Feature {
   readonly commands?: readonly SlashCommand[];
   readonly jobs?: readonly ScheduledJob[];
+  readonly watchers?: readonly ChannelWatcher[];
 }

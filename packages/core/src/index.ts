@@ -3,10 +3,13 @@ export type {
   AutocompleteQuery,
   ButtonPress,
   ButtonResponse,
+  ChannelPost,
+  ChannelWatcher,
   CommandDefinition,
   CommandInvocation,
   CommandOptionValue,
   CommandReply,
+  DeletedPost,
   Feature,
   SlashCommand,
 } from "./feature.ts";
@@ -15,14 +18,21 @@ export type { DispatchResult, PressResult, Registry } from "./registry.ts";
 export {
   createChannelNamer,
   createChannelPublisher,
+  createChannelReplier,
+  createMemberNicknameReader,
+  createRecentChannelPostReader,
   createRecentPostReader,
   registerGuildCommands,
+  routeChannelPosts,
   routeInteractions,
 } from "./discord.ts";
 export type {
   ChannelMessage,
   ChannelNamer,
   ChannelPublisher,
+  ChannelReplier,
+  MemberNicknameReader,
+  RecentChannelPostReader,
   RecentPost,
   RecentPostReader,
 } from "./discord.ts";

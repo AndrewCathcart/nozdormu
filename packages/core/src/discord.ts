@@ -5,11 +5,18 @@ import {
   type RESTPostAPIChannelMessageJSONBody,
   type RESTPostAPIInteractionCallbackJSONBody,
 } from "discord-api-types/v10";
-import { type Client, Events, type RawFile, type REST } from "discord.js";
+import {
+  type Client,
+  DiscordAPIError,
+  Events,
+  type Message,
+  type RawFile,
+  type REST,
+} from "discord.js";
 import type { Logger } from "pino";
 import { z } from "zod";
 import type { GuildTarget } from "./command-registration.ts";
-import type { CommandDefinition } from "./feature.ts";
+import type { ChannelPost, ChannelWatcher, CommandDefinition } from "./feature.ts";
 import type { Registry } from "./registry.ts";
 
 // Bulk-overwrites the guild's commands, so commands removed from the code disappear from Discord too.
@@ -116,6 +123,129 @@ export function routeInteractions(
   });
 }
 
+function channelPostOf(message: Message): ChannelPost {
+  return {
+    id: message.id,
+    channelId: message.channelId,
+    content: message.content,
+    createdAt: message.createdAt,
+    editedAt: message.editedAt,
+    author: {
+      id: message.author.id,
+      username: message.author.username,
+      globalName: message.author.globalName,
+      bot: message.author.bot,
+    },
+    nickname: message.member?.nickname ?? null,
+    fromWebhook: message.webhookId !== null,
+    system: message.system,
+  };
+}
+
+export type RecentChannelPostReader = (channelId: string) => Promise<ChannelPost[]>;
+
+const channelPostLimit = 100;
+const unknownMemberCode = 10007;
+const userMessageTypes = new Set([0, 19]);
+
+const apiChannelPost = z.object({
+  id: z.string(),
+  channel_id: z.string(),
+  content: z.string(),
+  timestamp: z.string(),
+  edited_timestamp: z.string().nullable(),
+  type: z.number(),
+  webhook_id: z.string().optional(),
+  author: z.object({
+    id: z.string(),
+    username: z.string(),
+    global_name: z.string().nullable().optional(),
+    bot: z.boolean().optional(),
+  }),
+});
+const apiMember = z.object({ nick: z.string().nullable().optional() });
+
+export type MemberNicknameReader = (userId: string) => Promise<string | null>;
+
+export function createMemberNicknameReader(
+  rest: Pick<REST, "get">,
+  guildId: string,
+): MemberNicknameReader {
+  return async (userId) => {
+    try {
+      return apiMember.parse(await rest.get(Routes.guildMember(guildId, userId))).nick ?? null;
+    } catch (error) {
+      if (error instanceof DiscordAPIError && error.code === unknownMemberCode) {
+        return null;
+      }
+      throw error;
+    }
+  };
+}
+
+export function createRecentChannelPostReader(rest: Pick<REST, "get">): RecentChannelPostReader {
+  return async (channelId) => {
+    const posts = z.array(apiChannelPost).parse(
+      await rest.get(Routes.channelMessages(channelId), {
+        query: new URLSearchParams({ limit: String(channelPostLimit) }),
+      }),
+    );
+    return posts
+      .map((post): ChannelPost => ({
+        id: post.id,
+        channelId: post.channel_id,
+        content: post.content,
+        createdAt: new Date(post.timestamp),
+        editedAt: post.edited_timestamp === null ? null : new Date(post.edited_timestamp),
+        author: {
+          id: post.author.id,
+          username: post.author.username,
+          globalName: post.author.global_name ?? null,
+          bot: post.author.bot ?? false,
+        },
+        nickname: null,
+        fromWebhook: post.webhook_id !== undefined,
+        system: !userMessageTypes.has(post.type),
+      }))
+      .toSorted((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+  };
+}
+
+export function routeChannelPosts(
+  client: Client,
+  watchers: readonly ChannelWatcher[],
+  logger: Pick<Logger, "error">,
+): void {
+  const watcherOf = (channelId: string): ChannelWatcher | undefined =>
+    watchers.find((watcher) => watcher.channelId === channelId);
+  const failed =
+    (messageId: string) =>
+    (error: unknown): void => {
+      logger.error(
+        { event: "channel_post.failed", messageId, err: error },
+        "Couldn't pass on a channel post",
+      );
+    };
+
+  client.on(Events.MessageCreate, (message) => {
+    watcherOf(message.channelId)?.seen(channelPostOf(message)).catch(failed(message.id));
+  });
+  client.on(Events.MessageUpdate, (_previous, updated) => {
+    watcherOf(updated.channelId)?.seen(channelPostOf(updated)).catch(failed(updated.id));
+  });
+  client.on(Events.MessageDelete, (message) => {
+    watcherOf(message.channelId)
+      ?.deleted({ id: message.id, channelId: message.channelId })
+      .catch(failed(message.id));
+  });
+  client.on(Events.MessageBulkDelete, (messages, channel) => {
+    const watcher = watcherOf(channel.id);
+    for (const id of messages.keys()) {
+      watcher?.deleted({ id, channelId: channel.id }).catch(failed(id));
+    }
+  });
+}
+
 export type ChannelMessage = RESTPostAPIChannelMessageJSONBody;
 
 // Posts a message in a channel through Discord's REST API, uploading any files with it.
@@ -144,6 +274,105 @@ export function createChannelPublisher(rest: Pick<REST, "post">): ChannelPublish
     );
     ready = posted.then(pause, pause);
     await posted;
+  };
+}
+
+export interface ChannelReplier {
+  readonly reply: (
+    channelId: string,
+    postId: string,
+    content: string,
+    nonce: string,
+  ) => Promise<string | undefined>;
+  readonly edit: (channelId: string, replyId: string, content: string) => Promise<boolean>;
+  readonly remove: (channelId: string, replyId: string) => Promise<void>;
+}
+
+const unknownMessageCode = 10008;
+const invalidFormBodyCode = 50035;
+const noPings = {
+  parse: [],
+  replied_user: false,
+} satisfies RESTPostAPIChannelMessageJSONBody["allowed_mentions"];
+const postedMessage = z.object({ id: z.string() });
+const referenceProblems = z.object({
+  errors: z.object({
+    message_reference: z.record(z.string(), z.array(z.object({ code: z.string() }))),
+  }),
+});
+
+function isReplyToDeletedPost(error: unknown): boolean {
+  if (!(error instanceof DiscordAPIError) || error.code !== invalidFormBodyCode) {
+    return false;
+  }
+  const parsed = referenceProblems.safeParse(error.rawError);
+  return (
+    parsed.success &&
+    Object.values(parsed.data.errors.message_reference)
+      .flat()
+      .some((problem) => problem.code === "MESSAGE_REFERENCE_UNKNOWN_MESSAGE")
+  );
+}
+
+function isGone(error: unknown): boolean {
+  return error instanceof DiscordAPIError && error.code === unknownMessageCode;
+}
+
+export function createChannelReplier(
+  rest: Pick<REST, "post" | "patch" | "delete">,
+): ChannelReplier {
+  let ready = Promise.resolve();
+  const paced = <T>(send: () => Promise<T>): Promise<T> => {
+    const sent = ready.then(send);
+    ready = sent.then(pause, pause);
+    return sent;
+  };
+  return {
+    reply: async (channelId, postId, content, nonce) => {
+      try {
+        const posted = await paced(() =>
+          rest.post(Routes.channelMessages(channelId), {
+            body: {
+              content,
+              message_reference: { message_id: postId, fail_if_not_exists: true },
+              allowed_mentions: noPings,
+              nonce,
+              enforce_nonce: true,
+            } satisfies RESTPostAPIChannelMessageJSONBody,
+          }),
+        );
+        return postedMessage.parse(posted).id;
+      } catch (error) {
+        if (isReplyToDeletedPost(error)) {
+          return undefined;
+        }
+        throw error;
+      }
+    },
+    edit: async (channelId, replyId, content) => {
+      try {
+        await paced(() =>
+          rest.patch(Routes.channelMessage(channelId, replyId), {
+            body: { content, allowed_mentions: noPings },
+          }),
+        );
+        return true;
+      } catch (error) {
+        if (isGone(error)) {
+          return false;
+        }
+        throw error;
+      }
+    },
+    remove: async (channelId, replyId) => {
+      try {
+        await paced(() => rest.delete(Routes.channelMessage(channelId, replyId)));
+      } catch (error) {
+        if (!isGone(error)) {
+          throw error;
+        }
+      }
+    },
   };
 }
 

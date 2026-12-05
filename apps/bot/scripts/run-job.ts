@@ -133,6 +133,8 @@ function readOnlyChannelCountdowns(store: ChannelCountdownStore): ChannelCountdo
   };
 }
 
+const jobsWithoutDryRun = new Set(["absences.check"]);
+
 function dryRun(deps: FeatureDeps): FeatureDeps {
   return {
     ...deps,
@@ -178,6 +180,14 @@ async function runJob(): Promise<void> {
       logger.fatal(
         { event: "job.unknown", job: jobName, jobs: jobs.map((candidate) => candidate.name) },
         "Usage: pnpm job <job-name> [--dry-run]",
+      );
+      process.exitCode = 1;
+      return;
+    }
+    if (isDryRun && jobsWithoutDryRun.has(job.name)) {
+      logger.fatal(
+        { event: "job.no_dry_run", job: job.name },
+        "This job has no dry run: it changes the officer sheet and Discord as it goes.",
       );
       process.exitCode = 1;
       return;

@@ -3,11 +3,12 @@ import {
   createRegistry,
   registerCommandsIfChanged,
   registerGuildCommands,
+  routeChannelPosts,
   routeInteractions,
   startScheduler,
 } from "@nozdormu/core";
 import { createCommandRegistrationStore, createJobRunStore } from "@nozdormu/db";
-import { Client, Events, GatewayIntentBits, REST } from "discord.js";
+import { Client, Events, GatewayIntentBits, Partials, REST } from "discord.js";
 import { createFeatureDeps, createFeatures, scheduledJobs } from "./features.ts";
 import { connectDatabaseOrExit, exitOnDiscordRejection, loadConfigOrExit } from "./startup.ts";
 
@@ -21,7 +22,18 @@ async function main(): Promise<void> {
   const rest = new REST().setToken(discord.token);
   const features = createFeatures(createFeatureDeps(config, database.db, rest, logger));
   const registry = createRegistry(features, logger);
-  const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+  const watchers = features.flatMap((feature) => feature.watchers ?? []);
+  const client = new Client({
+    intents:
+      watchers.length === 0
+        ? [GatewayIntentBits.Guilds]
+        : [
+            GatewayIntentBits.Guilds,
+            GatewayIntentBits.GuildMessages,
+            GatewayIntentBits.MessageContent,
+          ],
+    partials: [Partials.Message],
+  });
   // Started before anything touches Discord, so bad job definitions fail first. Jobs talk to
   // Discord over REST, so they don't need the gateway.
   const scheduler = startScheduler(scheduledJobs(features), {
@@ -70,6 +82,7 @@ async function main(): Promise<void> {
   }
 
   routeInteractions(client, rest, registry, logger);
+  routeChannelPosts(client, watchers, logger);
   client.once(Events.ClientReady, (ready) => {
     logger.info({ event: "bot.ready", user: ready.user.tag }, "Bot ready");
   });

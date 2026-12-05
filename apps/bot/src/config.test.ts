@@ -12,6 +12,13 @@ const validEnv = {
   DIGEST_CHANNEL_IDS: "300000000000000004,300000000000000005",
   DIGEST_POST_CHANNEL_ID: "300000000000000006",
   FOREVER_NEWS_CHANNEL_ID: "300000000000000007",
+  GOOGLE_SERVICE_ACCOUNT_KEY: JSON.stringify({
+    type: "service_account",
+    client_email: "made-up-bot@made-up-project.iam.gserviceaccount.com",
+    private_key: "-----BEGIN PRIVATE KEY-----\nmade-up\n-----END PRIVATE KEY-----\n",
+  }),
+  OFFICER_SHEET_ID: "1MadeUpSpreadsheetId_ab-cdEFGHijklmnopqrstu",
+  ABSENCES_CHANNEL_ID: "300000000000000008",
 };
 
 describe("loadConfig", () => {
@@ -33,6 +40,14 @@ describe("loadConfig", () => {
           postChannelId: "300000000000000006",
         },
         foreverNews: { channelId: "300000000000000007" },
+        absences: {
+          channelId: "300000000000000008",
+          officerSheetId: "1MadeUpSpreadsheetId_ab-cdEFGHijklmnopqrstu",
+          serviceAccountKey: {
+            clientEmail: "made-up-bot@made-up-project.iam.gserviceaccount.com",
+            privateKey: "-----BEGIN PRIVATE KEY-----\nmade-up\n-----END PRIVATE KEY-----\n",
+          },
+        },
       },
     });
   });
@@ -51,6 +66,9 @@ describe("loadConfig", () => {
           "DIGEST_CHANNEL_IDS is missing.",
           "DIGEST_POST_CHANNEL_ID is missing.",
           "FOREVER_NEWS_CHANNEL_ID is missing.",
+          "GOOGLE_SERVICE_ACCOUNT_KEY is missing.",
+          "OFFICER_SHEET_ID is missing.",
+          "ABSENCES_CHANNEL_ID is missing.",
         ],
       },
     );
@@ -113,5 +131,44 @@ describe("loadConfig", () => {
         DATABASE_URL: "postgres://made-up-user:made-up-password@bad host/nozdormu",
       }),
     ).toEqual({ ok: false, problems: ["DATABASE_URL must be a postgres:// URL."] });
+  });
+
+  it("names a service account key that isn't JSON, without repeating it", () => {
+    expect(loadConfig({ ...validEnv, GOOGLE_SERVICE_ACCOUNT_KEY: "made-up-not-json" })).toEqual({
+      ok: false,
+      problems: ["GOOGLE_SERVICE_ACCOUNT_KEY must be the service account's JSON key."],
+    });
+  });
+
+  it("names a service account key without its email and private key", () => {
+    expect(
+      loadConfig({
+        ...validEnv,
+        GOOGLE_SERVICE_ACCOUNT_KEY: JSON.stringify({ type: "service_account" }),
+      }),
+    ).toEqual({
+      ok: false,
+      problems: ["GOOGLE_SERVICE_ACCOUNT_KEY must be the service account's JSON key."],
+    });
+  });
+
+  it("names an officer sheet ID that isn't a spreadsheet ID, such as a whole link", () => {
+    expect(
+      loadConfig({
+        ...validEnv,
+        OFFICER_SHEET_ID:
+          "https://docs.google.com/spreadsheets/d/1MadeUpSpreadsheetId_ab-cdEFGHijklmnopqrstu/edit",
+      }),
+    ).toEqual({
+      ok: false,
+      problems: ["OFFICER_SHEET_ID must be the ID from the sheet's link, between /d/ and /edit."],
+    });
+  });
+
+  it("names an absences channel that isn't a Discord ID", () => {
+    expect(loadConfig({ ...validEnv, ABSENCES_CHANNEL_ID: "absences" })).toEqual({
+      ok: false,
+      problems: ["ABSENCES_CHANNEL_ID must be a Discord ID (17 to 20 digits)."],
+    });
   });
 });

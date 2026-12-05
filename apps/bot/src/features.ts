@@ -1,5 +1,17 @@
 import Anthropic from "@anthropic-ai/sdk";
 import {
+  type AbsenceChannelStore,
+  type AbsencePostStore,
+  type AbsenceReader,
+  type AbsenceSheet,
+  createAbsenceChannelStore,
+  createAbsenceFeature,
+  createAbsencePostStore,
+  createAbsenceSheet,
+  createClaudeAbsenceReader,
+  createGoogleSheetsApi,
+} from "@nozdormu/absences";
+import {
   createBluePostsFeature,
   createForumReader,
   createSeenPostStore,
@@ -18,11 +30,17 @@ import {
 import {
   type ChannelNamer,
   type ChannelPublisher,
+  type ChannelReplier,
   createChannelNamer,
   createChannelPublisher,
+  createChannelReplier,
+  createMemberNicknameReader,
+  createRecentChannelPostReader,
   createRecentPostReader,
   type Feature,
   type Logger,
+  type MemberNicknameReader,
+  type RecentChannelPostReader,
   type RecentPostReader,
   type ScheduledJob,
 } from "@nozdormu/core";
@@ -77,6 +95,7 @@ const euForums = {
 export interface FeatureDeps {
   readonly config: Config;
   readonly publish: ChannelPublisher;
+  readonly replies: ChannelReplier;
   readonly recentPosts: RecentPostReader;
   readonly seenVideos: SeenVideoStore;
   readonly readFeed: FeedReader;
@@ -94,6 +113,12 @@ export interface FeatureDeps {
   readonly channelCountdowns: ChannelCountdownStore;
   readonly readSpyglass: SpyglassReader;
   readonly dungeonStore: DungeonStore;
+  readonly readAbsence: AbsenceReader;
+  readonly absenceSheet: AbsenceSheet;
+  readonly absenceChannels: AbsenceChannelStore;
+  readonly absencePosts: AbsencePostStore;
+  readonly readRecentChannelPosts: RecentChannelPostReader;
+  readonly memberNicknames: MemberNicknameReader;
 }
 
 export function createFeatureDeps(
@@ -102,20 +127,19 @@ export function createFeatureDeps(
   rest: REST,
   logger: Pick<Logger, "info" | "warn" | "error">,
 ): FeatureDeps {
+  const anthropic = new Anthropic({ apiKey: config.anthropic.apiKey, maxRetries: 4 });
   return {
     config,
     logger,
     publish: createChannelPublisher(rest),
+    replies: createChannelReplier(rest),
     recentPosts: createRecentPostReader(rest),
     seenVideos: createSeenVideoStore(db),
     readFeed: readFeedOverHttp,
     gameDataStore: createGameDataStore(db),
     gameDataSource: createWagoSource({ fetch, product: foreverProduct }),
     readChat: createDiscordChatReader({ rest, guildId: config.discord.guildId, logger }),
-    writeDigest: createClaudeWriter({
-      client: new Anthropic({ apiKey: config.anthropic.apiKey, maxRetries: 4 }),
-      logger,
-    }),
+    writeDigest: createClaudeWriter({ client: anthropic, logger }),
     drawIllustration: createOpenAiIllustrator({ fetch, apiKey: config.openai.apiKey, logger }),
     now: () => new Date(),
     readStaffPosts: createForumReader({ fetch, forum: euForums.address }),
@@ -125,6 +149,19 @@ export function createFeatureDeps(
     channelCountdowns: createChannelCountdownStore(db),
     readSpyglass: createSpyglassReader({ fetch }),
     dungeonStore: createDungeonStore(db),
+    readAbsence: createClaudeAbsenceReader({ client: anthropic, logger }),
+    absenceSheet: createAbsenceSheet({
+      api: createGoogleSheetsApi({
+        fetch,
+        key: config.absences.serviceAccountKey,
+        now: () => new Date(),
+      }),
+      spreadsheetId: config.absences.officerSheetId,
+    }),
+    absenceChannels: createAbsenceChannelStore(db),
+    absencePosts: createAbsencePostStore(db),
+    readRecentChannelPosts: createRecentChannelPostReader(rest),
+    memberNicknames: createMemberNicknameReader(rest, config.discord.guildId),
   };
 }
 
@@ -185,6 +222,18 @@ export function createFeatures(deps: FeatureDeps): Feature[] {
     createDungeonFeature({
       readSpyglass: deps.readSpyglass,
       store: deps.dungeonStore,
+      logger: deps.logger,
+    }),
+    createAbsenceFeature({
+      channelId: deps.config.absences.channelId,
+      read: deps.readAbsence,
+      sheet: deps.absenceSheet,
+      watchedChannels: deps.absenceChannels,
+      posts: deps.absencePosts,
+      replies: deps.replies,
+      readRecentPosts: deps.readRecentChannelPosts,
+      nicknameOf: deps.memberNicknames,
+      now: deps.now,
       logger: deps.logger,
     }),
   ];
