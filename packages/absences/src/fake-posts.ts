@@ -64,12 +64,16 @@ export function createFakePostStore(): AbsencePostStore {
         version: known?.version ?? at.getTime(),
         claimedAt: known?.claimedAt ?? at.getTime(),
         attempts: known?.attempts ?? 1,
-        finishedVersion: known?.finishedVersion,
+        finishedVersion: known === undefined ? at.getTime() : known.finishedVersion,
         hasRows: known?.hasRows ?? false,
         deleted: true,
         replyId: known?.replyId,
       });
-      return Promise.resolve({ hasRows: known?.hasRows ?? false, replyId: known?.replyId });
+      return Promise.resolve({
+        hasRows: known?.hasRows ?? false,
+        replyId: known?.replyId,
+        unfinished: known !== undefined && known.finishedVersion !== known.version,
+      });
     },
     finishDelete: (messageId) => {
       update(messageId, { hasRows: false, replyId: undefined });

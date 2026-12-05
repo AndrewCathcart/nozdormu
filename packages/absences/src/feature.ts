@@ -211,7 +211,7 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
   const forget = async (messageId: string): Promise<void> => {
     try {
       const deleted = await deps.posts.markDeleted(messageId, deps.now());
-      if (deleted.hasRows || deleted.replyId !== undefined) {
+      if (deleted.hasRows || deleted.replyId !== undefined || deleted.unfinished) {
         await cleanUpDeleted(messageId);
       }
     } catch (error) {

@@ -551,6 +551,32 @@ describe("changes arriving while a post is being read", () => {
     expect(replies.sent()).toBe(0);
   });
 
+  it("remove the rows straight away when the post is deleted while they're being written", async () => {
+    const writing = Promise.withResolvers<undefined>();
+    let startedWriting = false;
+    const { fake, replies, watcher } = setUp({
+      sheet: (sheet) => ({
+        ...sheet,
+        recordAbsences: async (messageId, player, ranges) => {
+          startedWriting = true;
+          await writing.promise;
+          await sheet.recordAbsences(messageId, player, ranges);
+        },
+      }),
+    });
+
+    const created = watcher.seen(post());
+    await vi.waitFor(() => {
+      expect(startedWriting).toBe(true);
+    });
+    replies.postGone("500000000000000001");
+    const deleted = watcher.deleted({ id: "500000000000000001", channelId: absencesChannelId });
+    writing.resolve(undefined);
+    await Promise.all([created, deleted]);
+
+    expect(fake.values("Absences").map((row) => row[0])).toEqual(["Player", "Emberfall"]);
+  });
+
   it("skip reading an older version still waiting its turn once a newer one has arrived", async () => {
     const { read, watcher } = setUp();
     const firstReading = Promise.withResolvers<AbsenceReading>();

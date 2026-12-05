@@ -97,6 +97,18 @@ describe("deleting a post", () => {
     expect(await store.markDeleted("500000000000000201", atMinutes(1))).toEqual({
       hasRows: true,
       replyId: "700000000000000201",
+      unfinished: false,
+    });
+  });
+
+  it("says when the post's newest version was still being handled", async () => {
+    const store = createAbsencePostStore(database.db);
+    await store.claim("500000000000000207", posted, atMinutes(0));
+
+    expect(await store.markDeleted("500000000000000207", atMinutes(1))).toEqual({
+      hasRows: false,
+      replyId: undefined,
+      unfinished: true,
     });
   });
 
@@ -117,7 +129,7 @@ describe("deleting a post", () => {
 
     const deleted = await store.markDeleted("500000000000000203", atMinutes(0));
 
-    expect(deleted).toEqual({ hasRows: false, replyId: undefined });
+    expect(deleted).toEqual({ hasRows: false, replyId: undefined, unfinished: false });
     expect(await store.claim("500000000000000203", posted, atMinutes(1))).toBe(false);
   });
 

@@ -4,6 +4,7 @@ import { and, asc, eq, lt, or, sql } from "drizzle-orm";
 export interface DeletedPost {
   readonly hasRows: boolean;
   readonly replyId: string | undefined;
+  readonly unfinished: boolean;
 }
 
 export interface AbsencePostStore {
@@ -72,10 +73,18 @@ export function createAbsencePostStore(db: Database): AbsencePostStore {
     markDeleted: async (messageId, at) => {
       const [row] = await db
         .insert(absencePosts)
-        .values({ messageId, version: at, claimedAt: at, deleted: true })
+        .values({ messageId, version: at, claimedAt: at, finishedVersion: at, deleted: true })
         .onConflictDoUpdate({ target: absencePosts.messageId, set: { deleted: true } })
-        .returning({ hasRows: absencePosts.hasRows, replyId: absencePosts.replyId });
-      return { hasRows: row?.hasRows ?? false, replyId: row?.replyId ?? undefined };
+        .returning({
+          hasRows: absencePosts.hasRows,
+          replyId: absencePosts.replyId,
+          unfinished: sql<boolean>`${absencePosts.finishedVersion} is distinct from ${absencePosts.version}`,
+        });
+      return {
+        hasRows: row?.hasRows ?? false,
+        replyId: row?.replyId ?? undefined,
+        unfinished: row?.unfinished ?? false,
+      };
     },
     finishDelete: async (messageId) => {
       await db
