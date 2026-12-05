@@ -103,7 +103,7 @@ export function createClaudeAbsenceReader(deps: ClaudeAbsenceReaderDeps): Absenc
       {
         model: "claude-haiku-5-5",
         max_tokens: 8000,
-        output_config: { effort: "low", format: readingFormat },
+        output_config: { effort: "medium", format: readingFormat },
         system: systemPrompt,
         messages: [{ role: "user", content: userPrompt(post, days) }],
       },

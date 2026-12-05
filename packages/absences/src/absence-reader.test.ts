@@ -55,6 +55,7 @@ describe("createClaudeAbsenceReader", () => {
     expect(requestBody(fetch)).toMatchObject({
       model: "claude-haiku-5-5",
       output_config: {
+        effort: "medium",
         format: {
           type: "json_schema",
           schema: {
