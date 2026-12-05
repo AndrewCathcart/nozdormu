@@ -5,7 +5,15 @@ export interface DayRange {
   readonly last: string;
 }
 
+export interface PostAuthor {
+  readonly id: string;
+  readonly nickname: string | null;
+  readonly globalName: string | null;
+  readonly username: string;
+}
+
 export interface AbsenceSheet {
+  readonly findPlayer: (author: PostAuthor) => Promise<string | undefined>;
   readonly recordAbsences: (
     messageId: string,
     player: string,
@@ -19,7 +27,9 @@ export interface AbsenceSheetDeps {
   readonly spreadsheetId: string;
 }
 
+const rosterTitle = "Roster";
 const absencesTitle = "Absences";
+const discordIdHeading = "Discord ID";
 const messageIdColumn = 5;
 const messageIdHeading = "Message ID";
 const dateFormat = { numberFormat: { type: "DATE", pattern: "ddd d mmm yyyy" } } as const;
@@ -53,6 +63,14 @@ function rowsOfMessage(rows: readonly (readonly CellValue[])[], messageId: strin
   );
 }
 
+function cellText(value: CellValue | undefined): string {
+  return value === undefined ? "" : String(value);
+}
+
+function sameName(rosterName: string, discordName: string): boolean {
+  return rosterName.trim().toLowerCase() === discordName.trim().toLowerCase();
+}
+
 function deleteRows(sheetId: number, rowIndexes: readonly number[]): SheetsRequest[] {
   return rowIndexes
     .toSorted((a, b) => b - a)
@@ -71,20 +89,69 @@ export function createAbsenceSheet(deps: AbsenceSheetDeps): AbsenceSheet {
     return result;
   };
 
-  const readAbsences = async () => {
+  const readTab = async (title: string) => {
     const spreadsheet = await deps.api.getSheets(deps.spreadsheetId);
-    const tab = spreadsheet.sheets.find((sheet) => sheet.properties.title === absencesTitle);
+    const tab = spreadsheet.sheets.find((sheet) => sheet.properties.title === title);
     if (tab === undefined) {
-      throw new Error("The officer sheet has no Absences tab.");
+      throw new Error(`The officer sheet has no ${title} tab.`);
     }
-    const read = await deps.api.batchGetValues(deps.spreadsheetId, [absencesTitle]);
+    const read = await deps.api.batchGetValues(deps.spreadsheetId, [title]);
     return { properties: tab.properties, rows: read.valueRanges[0]?.values ?? [] };
   };
 
   return {
+    findPlayer: (author) =>
+      oneAtATime(async () => {
+        const { properties, rows } = await readTab(rosterTitle);
+        const players = rows.slice(1).map((row, index) => ({ row, rowIndex: index + 1 }));
+        const foundIdColumn = (rows[0] ?? []).findIndex((cell) => cell === discordIdHeading);
+        const idColumn = foundIdColumn === -1 ? undefined : foundIdColumn;
+        const idOf = (row: readonly CellValue[]): string =>
+          idColumn === undefined ? "" : cellText(row[idColumn]);
+
+        const byId = players.find(({ row }) => idOf(row) === author.id && cellText(row[0]) !== "");
+        if (byId !== undefined) {
+          return cellText(byId.row[0]);
+        }
+        const names = [author.nickname, author.globalName, author.username].flatMap((name) =>
+          name === null || name.trim() === "" ? [] : [name],
+        );
+        const byName = names
+          .map((name) =>
+            players.find(({ row }) => idOf(row) === "" && sameName(cellText(row[0]), name)),
+          )
+          .find((match) => match !== undefined);
+        if (byName === undefined) {
+          return undefined;
+        }
+
+        const { sheetId } = properties;
+        const column = idColumn ?? Math.max(...rows.map((row) => row.length));
+        const requests: SheetsRequest[] = [
+          {
+            updateCells: {
+              start: { sheetId, rowIndex: byName.rowIndex, columnIndex: column },
+              rows: [{ values: [{ userEnteredValue: { stringValue: author.id } }] }],
+              fields: "userEnteredValue",
+            },
+          },
+        ];
+        if (idColumn === undefined) {
+          requests.unshift({
+            updateCells: {
+              start: { sheetId, rowIndex: 0, columnIndex: column },
+              rows: [{ values: [{ userEnteredValue: { stringValue: discordIdHeading } }] }],
+              fields: "userEnteredValue",
+            },
+          });
+        }
+        await deps.api.batchUpdate(deps.spreadsheetId, { requests });
+        return cellText(byName.row[0]);
+      }),
+
     recordAbsences: (messageId, player, ranges) =>
       oneAtATime(async () => {
-        const { properties, rows } = await readAbsences();
+        const { properties, rows } = await readTab(absencesTitle);
         const { sheetId } = properties;
         const heading = rows[0]?.[messageIdColumn];
         if (heading !== undefined && heading !== "" && heading !== messageIdHeading) {
@@ -159,7 +226,7 @@ export function createAbsenceSheet(deps: AbsenceSheetDeps): AbsenceSheet {
 
     removeAbsences: (messageId) =>
       oneAtATime(async () => {
-        const { properties, rows } = await readAbsences();
+        const { properties, rows } = await readTab(absencesTitle);
         const ownRows = rowsOfMessage(rows, messageId);
         if (ownRows.length > 0) {
           await deps.api.batchUpdate(deps.spreadsheetId, {
