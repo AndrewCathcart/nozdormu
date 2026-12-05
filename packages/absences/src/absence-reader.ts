@@ -4,10 +4,12 @@ import { z } from "zod";
 import type { DayRange } from "./absence-sheet.ts";
 import { type PostDays, systemPrompt, userPrompt } from "./prompt.ts";
 
+export type UnclearProblem = "no_days" | "impossible_dates" | "backwards_range";
+
 export type AbsenceReading =
   | { readonly kind: "absence"; readonly ranges: readonly DayRange[] }
   | { readonly kind: "not_absence" }
-  | { readonly kind: "unclear" };
+  | { readonly kind: "unclear"; readonly problem: UnclearProblem };
 
 export type AbsenceReader = (post: string, days: PostDays) => Promise<AbsenceReading>;
 
@@ -23,9 +25,13 @@ const readingFormat = {
   schema: {
     type: "object",
     additionalProperties: false,
-    required: ["kind", "ranges"],
+    required: ["kind", "ranges", "problem"],
     properties: {
       kind: { type: "string", enum: ["absence", "not_absence", "unclear"] },
+      problem: {
+        type: "string",
+        enum: ["none", "no_days", "impossible_dates", "backwards_range"],
+      },
       ranges: {
         type: "array",
         items: {
@@ -42,19 +48,17 @@ const readingFormat = {
 const isoDatePattern = /^\d{4}-\d{2}-\d{2}$/;
 
 function isRealDate(value: string): boolean {
-  return (
-    isoDatePattern.test(value) &&
-    new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value
-  );
+  if (!isoDatePattern.test(value)) {
+    return false;
+  }
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
-
-const realDate = z.string().refine(isRealDate);
 
 const reading = z.object({
   kind: z.enum(["absence", "not_absence", "unclear"]),
-  ranges: z.array(
-    z.object({ first: realDate, last: realDate }).refine((range) => range.first <= range.last),
-  ),
+  ranges: z.array(z.object({ first: z.string(), last: z.string() })),
+  problem: z.enum(["none", "no_days", "impossible_dates", "backwards_range"]),
 });
 
 function dayAfter(isoDate: string): string {
@@ -90,11 +94,26 @@ function parseReading(text: string): AbsenceReading {
   if (!parsed.success) {
     throw new Error("Haiku's reading of the post wasn't valid.");
   }
-  const { kind, ranges } = parsed.data;
-  if (kind !== "absence") {
+  const { kind, ranges, problem } = parsed.data;
+  if (kind === "not_absence") {
     return { kind };
   }
-  return ranges.length === 0 ? { kind: "unclear" } : { kind, ranges: joined(ranges) };
+  if (kind === "unclear") {
+    return { kind, problem: problem === "none" ? "no_days" : problem };
+  }
+  if (problem !== "none") {
+    return { kind: "unclear", problem };
+  }
+  if (ranges.length === 0) {
+    return { kind: "unclear", problem: "no_days" };
+  }
+  if (!ranges.every((range) => isRealDate(range.first) && isRealDate(range.last))) {
+    return { kind: "unclear", problem: "impossible_dates" };
+  }
+  if (ranges.some((range) => range.first > range.last)) {
+    return { kind: "unclear", problem: "backwards_range" };
+  }
+  return { kind, ranges: joined(ranges) };
 }
 
 export function createClaudeAbsenceReader(deps: ClaudeAbsenceReaderDeps): AbsenceReader {

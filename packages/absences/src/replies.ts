@@ -1,3 +1,4 @@
+import type { UnclearProblem } from "./absence-reader.ts";
 import type { DayRange } from "./absence-sheet.ts";
 
 const monthAbbreviations = [
@@ -44,8 +45,18 @@ export function recordedReply(ranges: readonly DayRange[]): string {
   return `Got it: away ${listInWords(ranges.map(describeRange))}.`;
 }
 
-export const unclearReply =
-  "I couldn't tell which days you'll be away, so I haven't recorded anything. Could you edit your post to give the dates, like \"away 4–6 Jan\"?";
+const unclearReplies: Readonly<Record<UnclearProblem, string>> = {
+  no_days:
+    "I couldn't tell which days you'll be away, so I haven't recorded anything. Could you edit your post to give the dates, like \"away 4–6 Jan\"?",
+  impossible_dates:
+    "Some of those dates don't exist, so I haven't recorded anything. Could you edit your post to give real dates, like \"away 4–6 Jan\"?",
+  backwards_range:
+    'That range ends before it starts, so I haven\'t recorded anything. Could you edit your post to give the dates in order, like "away 4–6 Jan"?',
+};
+
+export function unclearReply(problem: UnclearProblem): string {
+  return unclearReplies[problem];
+}
 
 export const notOnRosterReply =
   "I couldn't find you on the roster, so I haven't recorded this. An officer needs to add you; then edit this post and I'll record it.";
