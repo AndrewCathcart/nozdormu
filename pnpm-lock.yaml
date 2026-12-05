@@ -262,6 +262,9 @@ importers:
 
   packages/absences:
     dependencies:
+      '@anthropic-ai/sdk':
+        specifier: 'catalog:'
+        version: 0.128.0(zod@4.6.5)
       '@nozdormu/core':
         specifier: workspace:*
         version: link:../core
