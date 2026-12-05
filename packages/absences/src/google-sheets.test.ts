@@ -1,5 +1,5 @@
 import { generateKeyPairSync, verify } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createGoogleSheetsApi } from "./google-sheets.ts";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -241,5 +241,91 @@ describe("createGoogleSheetsApi requests", () => {
     await expect(api.batchGetValues(spreadsheetId, ["Absences"])).rejects.toThrow(
       new Error("Google refused the service account's token request: HTTP 400 (invalid_grant)."),
     );
+  });
+});
+
+const busy = () =>
+  json(429, { error: { code: 429, message: "Quota exceeded", status: "RESOURCE_EXHAUSTED" } });
+
+const unavailable = () =>
+  json(503, {
+    error: { code: 503, message: "The service is unavailable", status: "UNAVAILABLE" },
+  });
+
+function sheetsCalls(fetch: ReturnType<typeof fakeGoogle>): number {
+  return fetch.mock.calls.filter(([url]) => urlOf(url).startsWith("https://sheets.googleapis.com"))
+    .length;
+}
+
+describe("createGoogleSheetsApi when Google is busy", () => {
+  const now = new Date("2026-12-05T10:00:00Z");
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("tries again after a rate limit and a server error, waiting a second, then two", async () => {
+    const replies = [busy(), unavailable(), json(200, noValues)];
+    const fetch = fakeGoogle(() => replies.shift() ?? json(200, noValues));
+    const api = createGoogleSheetsApi({ fetch, key, now: () => now });
+
+    const read = api.batchGetValues(spreadsheetId, ["Absences"]);
+    await vi.advanceTimersByTimeAsync(999);
+    const afterFirstWait = sheetsCalls(fetch);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(await read).toEqual({ valueRanges: [{ range: "Absences!A1:Z1000" }] });
+    expect([afterFirstWait, sheetsCalls(fetch)]).toEqual([1, 3]);
+  });
+
+  it("tries again after a network error", async () => {
+    let failed = false;
+    const fetch = vi.fn<typeof globalThis.fetch>((input) => {
+      if (urlOf(input) === "https://oauth2.googleapis.com/token") {
+        return Promise.resolve(json(200, tokenGranted));
+      }
+      if (!failed) {
+        failed = true;
+        return Promise.reject(new TypeError("fetch failed"));
+      }
+      return Promise.resolve(json(200, noValues));
+    });
+    const api = createGoogleSheetsApi({ fetch, key, now: () => now });
+
+    const read = api.batchGetValues(spreadsheetId, ["Absences"]);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(await read).toEqual({ valueRanges: [{ range: "Absences!A1:Z1000" }] });
+  });
+
+  it("gives up after three tries", async () => {
+    const fetch = fakeGoogle(unavailable);
+    const api = createGoogleSheetsApi({ fetch, key, now: () => now });
+
+    const outcome = api.batchGetValues(spreadsheetId, ["Absences"]).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(await outcome).toEqual(new Error("Google Sheets answered HTTP 503 (UNAVAILABLE)."));
+
+    expect(sheetsCalls(fetch)).toBe(3);
+  });
+
+  it("doesn't try again when Google refuses the request", async () => {
+    const fetch = fakeGoogle(() =>
+      json(403, { error: { code: 403, message: "No permission", status: "PERMISSION_DENIED" } }),
+    );
+    const api = createGoogleSheetsApi({ fetch, key, now: () => now });
+
+    await expect(api.batchGetValues(spreadsheetId, ["Absences"])).rejects.toThrow(
+      new Error("Google Sheets answered HTTP 403 (PERMISSION_DENIED)."),
+    );
+    expect(sheetsCalls(fetch)).toBe(1);
   });
 });

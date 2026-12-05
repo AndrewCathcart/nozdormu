@@ -99,13 +99,16 @@ function parseReading(text: string): AbsenceReading {
 
 export function createClaudeAbsenceReader(deps: ClaudeAbsenceReaderDeps): AbsenceReader {
   return async (post, today) => {
-    const message = await deps.client.messages.create({
-      model: "claude-haiku-5-5",
-      max_tokens: 8000,
-      output_config: { effort: "low", format: readingFormat },
-      system: systemPrompt,
-      messages: [{ role: "user", content: userPrompt(post, today) }],
-    });
+    const message = await deps.client.messages.create(
+      {
+        model: "claude-haiku-5-5",
+        max_tokens: 8000,
+        output_config: { effort: "low", format: readingFormat },
+        system: systemPrompt,
+        messages: [{ role: "user", content: userPrompt(post, today) }],
+      },
+      { timeout: 30_000, maxRetries: 1 },
+    );
     deps.logger.info(
       {
         event: "absences.claude_replied",

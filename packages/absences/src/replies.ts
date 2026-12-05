@@ -53,4 +53,4 @@ export const notOnRosterReply =
 export const removedReply = "Got it: this post no longer says you'll be away, so I've removed it.";
 
 export const failedReply =
-  "Sorry, I couldn't read this just now. If it's an absence, please tell an officer.";
+  "Sorry, I couldn't record this yet. I'll keep trying for a few minutes; if this message doesn't change to \"Got it\", please tell an officer.";

@@ -1,1 +1,0 @@
-ALTER TABLE "absence_posts" ADD COLUMN "reply_id" text;

@@ -38,6 +38,7 @@ export interface FakeSheets {
   ) => NumberFormat | undefined;
   readonly hiddenColumns: (title: string) => number[];
   readonly rowCount: (title: string) => number;
+  readonly reads: () => number;
 }
 
 const lastDayHeading = "Last day (calc)";
@@ -238,6 +239,7 @@ export function createFakeSheets(spreadsheetId: string, tabs: readonly FakeTab[]
     }),
   );
   const batches: BatchUpdateBody[] = [];
+  let reads = 0;
 
   const tabNamed = (title: string): TabState => {
     const tab = [...state.values()].find((candidate) => candidate.title === title);
@@ -254,6 +256,7 @@ export function createFakeSheets(spreadsheetId: string, tabs: readonly FakeTab[]
 
   const api: SheetsApi = {
     getSheets: async (id) => {
+      reads += 1;
       await Promise.resolve();
       checkSpreadsheet(id);
       return {
@@ -267,6 +270,7 @@ export function createFakeSheets(spreadsheetId: string, tabs: readonly FakeTab[]
       };
     },
     batchGetValues: async (id, ranges) => {
+      reads += 1;
       await Promise.resolve();
       checkSpreadsheet(id);
       return {
@@ -300,5 +304,6 @@ export function createFakeSheets(spreadsheetId: string, tabs: readonly FakeTab[]
       tabNamed(title).formats[rowIndex]?.[columnIndex],
     hiddenColumns: (title) => [...tabNamed(title).hiddenColumns].toSorted((a, b) => a - b),
     rowCount: (title) => tabNamed(title).cells.length,
+    reads: () => reads,
   };
 }

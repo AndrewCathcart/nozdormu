@@ -19,6 +19,7 @@ export {
   createChannelNamer,
   createChannelPublisher,
   createChannelReplier,
+  createRecentChannelPostReader,
   createRecentPostReader,
   registerGuildCommands,
   routeChannelPosts,
@@ -29,6 +30,7 @@ export type {
   ChannelNamer,
   ChannelPublisher,
   ChannelReplier,
+  RecentChannelPostReader,
   RecentPost,
   RecentPostReader,
 } from "./discord.ts";

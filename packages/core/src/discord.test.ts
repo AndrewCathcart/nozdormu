@@ -5,6 +5,7 @@ import {
   createChannelNamer,
   createChannelPublisher,
   createChannelReplier,
+  createRecentChannelPostReader,
   createRecentPostReader,
 } from "./discord.ts";
 
@@ -295,5 +296,141 @@ describe("createChannelReplier", () => {
     await vi.advanceTimersByTimeAsync(1);
     await edit;
     expect(rest.patch).toHaveBeenCalledTimes(1);
+  });
+});
+
+function apiPost(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "500000000000000001",
+    channel_id: channelId,
+    content: "away 4-6 Jan",
+    timestamp: "2026-12-05T12:00:00.000000+00:00",
+    edited_timestamp: null,
+    type: 0,
+    author: { id: "600000000000000001", username: "made_up_user", global_name: "Bright" },
+    ...overrides,
+  };
+}
+
+describe("createRecentChannelPostReader", () => {
+  const guildId = "200000000000000002";
+
+  function createFakeReadingRest(posts: readonly unknown[], members: Record<string, unknown>) {
+    return {
+      get: vi.fn<REST["get"]>((route) => {
+        if (route === Routes.channelMessages(channelId)) {
+          return Promise.resolve(posts);
+        }
+        const member = Object.entries(members).find(
+          ([userId]) => route === Routes.guildMember(guildId, userId),
+        );
+        return member === undefined
+          ? Promise.reject(
+              new DiscordAPIError(
+                { code: 10007, message: "Unknown Member" },
+                10007,
+                404,
+                "GET",
+                route,
+                { body: undefined },
+              ),
+            )
+          : Promise.resolve(member[1]);
+      }),
+    } satisfies Pick<REST, "get">;
+  }
+
+  it("reads the channel's last 100 posts, oldest first, with each author's server nickname", async () => {
+    const rest = createFakeReadingRest(
+      [
+        apiPost({
+          id: "500000000000000002",
+          content: "away 20 Jan",
+          timestamp: "2026-12-05T12:05:00.000000+00:00",
+          edited_timestamp: "2026-12-05T12:06:00.000000+00:00",
+        }),
+        apiPost(),
+      ],
+      { "600000000000000001": { nick: "Brightwhisker" } },
+    );
+
+    const posts = await createRecentChannelPostReader(rest, guildId)(channelId);
+
+    expect(posts).toEqual([
+      {
+        id: "500000000000000001",
+        channelId,
+        content: "away 4-6 Jan",
+        createdAt: new Date("2026-12-05T12:00:00Z"),
+        editedAt: null,
+        author: {
+          id: "600000000000000001",
+          username: "made_up_user",
+          globalName: "Bright",
+          bot: false,
+        },
+        nickname: "Brightwhisker",
+        fromWebhook: false,
+        system: false,
+      },
+      {
+        id: "500000000000000002",
+        channelId,
+        content: "away 20 Jan",
+        createdAt: new Date("2026-12-05T12:05:00Z"),
+        editedAt: new Date("2026-12-05T12:06:00Z"),
+        author: {
+          id: "600000000000000001",
+          username: "made_up_user",
+          globalName: "Bright",
+          bot: false,
+        },
+        nickname: "Brightwhisker",
+        fromWebhook: false,
+        system: false,
+      },
+    ]);
+    expect(rest.get.mock.calls).toEqual([
+      [Routes.channelMessages(channelId), { query: new URLSearchParams({ limit: "100" }) }],
+      [Routes.guildMember(guildId, "600000000000000001")],
+    ]);
+  });
+
+  it("gives no nickname for an author who has left the server", async () => {
+    const rest = createFakeReadingRest([apiPost()], {});
+
+    const [post] = await createRecentChannelPostReader(rest, guildId)(channelId);
+
+    expect(post?.nickname).toBeNull();
+  });
+
+  it("marks posts by bots, webhooks and Discord itself, without looking up their members", async () => {
+    const rest = createFakeReadingRest(
+      [
+        apiPost({ id: "500000000000000003", type: 6 }),
+        apiPost({ id: "500000000000000004", webhook_id: "800000000000000001" }),
+        apiPost({
+          id: "500000000000000005",
+          author: {
+            id: "700000000000000001",
+            username: "made_up_bot",
+            global_name: null,
+            bot: true,
+          },
+        }),
+      ],
+      {},
+    );
+
+    const posts = await createRecentChannelPostReader(rest, guildId)(channelId);
+
+    expect(
+      posts.map(({ id, system, fromWebhook, author }) => [id, system, fromWebhook, author.bot]),
+    ).toEqual([
+      ["500000000000000003", true, false, false],
+      ["500000000000000004", false, true, false],
+      ["500000000000000005", false, false, true],
+    ]);
+    expect(rest.get).toHaveBeenCalledTimes(1);
   });
 });

@@ -72,7 +72,6 @@ export interface DeletedPost {
 
 export interface ChannelWatcher {
   readonly channelId: string;
-  readonly started: (recentPosts: readonly ChannelPost[]) => Promise<void>;
   readonly seen: (post: ChannelPost) => Promise<void>;
   readonly deleted: (post: DeletedPost) => Promise<void>;
 }

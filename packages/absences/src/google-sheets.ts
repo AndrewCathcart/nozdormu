@@ -114,6 +114,16 @@ const sheetsScope = "https://www.googleapis.com/auth/spreadsheets";
 const sheetsApiUrl = "https://sheets.googleapis.com/v4/spreadsheets";
 const tokenLifetimeSeconds = 3600;
 const tokenRenewalMarginMs = 60_000;
+const requestTimeoutMs = 30_000;
+const retryWaitsMs = [1_000, 2_000];
+
+function isWorthRetrying(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 const tokenGrant = z.object({ access_token: z.string(), expires_in: z.number() });
 const tokenRefusal = z.object({ error: z.string() });
@@ -164,6 +174,27 @@ async function sheetsFailure(response: Response): Promise<Error> {
 }
 
 export function createGoogleSheetsApi(deps: GoogleSheetsApiDeps): SheetsApi {
+  const send = async (url: string, init: RequestInit): Promise<Response> => {
+    for (const [attempt, nextWait] of [...retryWaitsMs, undefined].entries()) {
+      try {
+        const response = await deps.fetch(url, {
+          ...init,
+          signal: AbortSignal.timeout(requestTimeoutMs),
+        });
+        if (nextWait === undefined || !isWorthRetrying(response.status)) {
+          return response;
+        }
+        await response.body?.cancel();
+      } catch (error) {
+        if (nextWait === undefined) {
+          throw error;
+        }
+      }
+      await wait(retryWaitsMs[attempt] ?? 0);
+    }
+    throw new Error("Google Sheets couldn't be reached.");
+  };
+
   let cached: { readonly token: string; readonly renewAt: number } | undefined;
 
   const accessToken = async (): Promise<string> => {
@@ -171,7 +202,7 @@ export function createGoogleSheetsApi(deps: GoogleSheetsApiDeps): SheetsApi {
     if (cached !== undefined && now < cached.renewAt) {
       return cached.token;
     }
-    const response = await deps.fetch(tokenUrl, {
+    const response = await send(tokenUrl, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
@@ -195,7 +226,7 @@ export function createGoogleSheetsApi(deps: GoogleSheetsApiDeps): SheetsApi {
   };
 
   const getJson = async (url: string): Promise<unknown> => {
-    const response = await deps.fetch(url, {
+    const response = await send(url, {
       headers: { authorization: `Bearer ${await accessToken()}` },
     });
     if (!response.ok) {
@@ -226,7 +257,7 @@ export function createGoogleSheetsApi(deps: GoogleSheetsApiDeps): SheetsApi {
       );
     },
     batchUpdate: async (spreadsheetId, body) => {
-      const response = await deps.fetch(
+      const response = await send(
         `${sheetsApiUrl}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
         {
           method: "POST",

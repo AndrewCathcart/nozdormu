@@ -284,6 +284,10 @@ export const absenceChannels = pgTable("absence_channels", {
 export const absencePosts = pgTable("absence_posts", {
   messageId: text("message_id").primaryKey(),
   version: timestamp("version", { withTimezone: true }).notNull(),
+  claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull(),
+  attempts: integer("attempts").notNull().default(1),
+  finishedVersion: timestamp("finished_version", { withTimezone: true }),
+  hasRows: boolean("has_rows").notNull().default(false),
   deleted: boolean("deleted").notNull().default(false),
   replyId: text("reply_id"),
 });

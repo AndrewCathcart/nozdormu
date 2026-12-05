@@ -142,22 +142,76 @@ function channelPostOf(message: Message): ChannelPost {
   };
 }
 
-const recentPostLimit = 50;
+export type RecentChannelPostReader = (channelId: string) => Promise<ChannelPost[]>;
 
-async function recentPostsIn(client: Client<true>, channelId: string): Promise<ChannelPost[]> {
-  const channel = await client.channels.fetch(channelId);
-  if (channel === null || !channel.isTextBased() || channel.isDMBased()) {
-    throw new Error(`Channel ${channelId} isn't a server text channel.`);
-  }
-  const messages = await channel.messages.fetch({ limit: recentPostLimit });
-  const posts = await Promise.all(
-    messages.map(async (message) => {
-      const member =
-        message.member ?? (await message.guild.members.fetch(message.author.id).catch(() => null));
-      return { ...channelPostOf(message), nickname: member?.nickname ?? null };
-    }),
-  );
-  return posts.toSorted((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+const channelPostLimit = 100;
+const unknownMemberCode = 10007;
+const userMessageTypes = new Set([0, 19]);
+
+const apiChannelPost = z.object({
+  id: z.string(),
+  channel_id: z.string(),
+  content: z.string(),
+  timestamp: z.string(),
+  edited_timestamp: z.string().nullable(),
+  type: z.number(),
+  webhook_id: z.string().optional(),
+  author: z.object({
+    id: z.string(),
+    username: z.string(),
+    global_name: z.string().nullable().optional(),
+    bot: z.boolean().optional(),
+  }),
+});
+const apiMember = z.object({ nick: z.string().nullable().optional() });
+
+export function createRecentChannelPostReader(
+  rest: Pick<REST, "get">,
+  guildId: string,
+): RecentChannelPostReader {
+  const nicknameOf = async (userId: string): Promise<string | null> => {
+    try {
+      return apiMember.parse(await rest.get(Routes.guildMember(guildId, userId))).nick ?? null;
+    } catch (error) {
+      if (error instanceof DiscordAPIError && error.code === unknownMemberCode) {
+        return null;
+      }
+      throw error;
+    }
+  };
+  return async (channelId) => {
+    const posts = z.array(apiChannelPost).parse(
+      await rest.get(Routes.channelMessages(channelId), {
+        query: new URLSearchParams({ limit: String(channelPostLimit) }),
+      }),
+    );
+    const isPerson = (post: z.infer<typeof apiChannelPost>): boolean =>
+      post.author.bot !== true && post.webhook_id === undefined && userMessageTypes.has(post.type);
+    const nicknames = new Map<string, string | null>();
+    for (const post of posts.filter(isPerson)) {
+      if (!nicknames.has(post.author.id)) {
+        nicknames.set(post.author.id, await nicknameOf(post.author.id));
+      }
+    }
+    return posts
+      .map((post): ChannelPost => ({
+        id: post.id,
+        channelId: post.channel_id,
+        content: post.content,
+        createdAt: new Date(post.timestamp),
+        editedAt: post.edited_timestamp === null ? null : new Date(post.edited_timestamp),
+        author: {
+          id: post.author.id,
+          username: post.author.username,
+          globalName: post.author.global_name ?? null,
+          bot: post.author.bot ?? false,
+        },
+        nickname: nicknames.get(post.author.id) ?? null,
+        fromWebhook: post.webhook_id !== undefined,
+        system: !userMessageTypes.has(post.type),
+      }))
+      .toSorted((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+  };
 }
 
 export function routeChannelPosts(
@@ -176,18 +230,6 @@ export function routeChannelPosts(
       );
     };
 
-  client.once(Events.ClientReady, (ready) => {
-    for (const watcher of watchers) {
-      recentPostsIn(ready, watcher.channelId)
-        .then((posts) => watcher.started(posts))
-        .catch((error: unknown) => {
-          logger.error(
-            { event: "channel_post.catch_up_failed", channelId: watcher.channelId, err: error },
-            "Couldn't read back a watched channel's recent posts",
-          );
-        });
-    }
-  });
   client.on(Events.MessageCreate, (message) => {
     watcherOf(message.channelId)?.seen(channelPostOf(message)).catch(failed(message.id));
   });

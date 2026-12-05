@@ -34,9 +34,11 @@ import {
   createChannelNamer,
   createChannelPublisher,
   createChannelReplier,
+  createRecentChannelPostReader,
   createRecentPostReader,
   type Feature,
   type Logger,
+  type RecentChannelPostReader,
   type RecentPostReader,
   type ScheduledJob,
 } from "@nozdormu/core";
@@ -113,6 +115,7 @@ export interface FeatureDeps {
   readonly absenceSheet: AbsenceSheet;
   readonly absenceChannels: AbsenceChannelStore;
   readonly absencePosts: AbsencePostStore;
+  readonly readRecentChannelPosts: RecentChannelPostReader;
 }
 
 export function createFeatureDeps(
@@ -154,6 +157,7 @@ export function createFeatureDeps(
     }),
     absenceChannels: createAbsenceChannelStore(db),
     absencePosts: createAbsencePostStore(db),
+    readRecentChannelPosts: createRecentChannelPostReader(rest, config.discord.guildId),
   };
 }
 
@@ -223,6 +227,7 @@ export function createFeatures(deps: FeatureDeps): Feature[] {
       watchedChannels: deps.absenceChannels,
       posts: deps.absencePosts,
       replies: deps.replies,
+      readRecentPosts: deps.readRecentChannelPosts,
       now: deps.now,
       logger: deps.logger,
     }),
