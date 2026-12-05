@@ -30,8 +30,10 @@ import {
 import {
   type ChannelNamer,
   type ChannelPublisher,
+  type ChannelReplier,
   createChannelNamer,
   createChannelPublisher,
+  createChannelReplier,
   createRecentPostReader,
   type Feature,
   type Logger,
@@ -89,6 +91,7 @@ const euForums = {
 export interface FeatureDeps {
   readonly config: Config;
   readonly publish: ChannelPublisher;
+  readonly replies: ChannelReplier;
   readonly recentPosts: RecentPostReader;
   readonly seenVideos: SeenVideoStore;
   readonly readFeed: FeedReader;
@@ -123,6 +126,7 @@ export function createFeatureDeps(
     config,
     logger,
     publish: createChannelPublisher(rest),
+    replies: createChannelReplier(rest),
     recentPosts: createRecentPostReader(rest),
     seenVideos: createSeenVideoStore(db),
     readFeed: readFeedOverHttp,
@@ -218,7 +222,7 @@ export function createFeatures(deps: FeatureDeps): Feature[] {
       sheet: deps.absenceSheet,
       watchedChannels: deps.absenceChannels,
       posts: deps.absencePosts,
-      publish: deps.publish,
+      replies: deps.replies,
       now: deps.now,
       logger: deps.logger,
     }),

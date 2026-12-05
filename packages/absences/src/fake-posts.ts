@@ -3,6 +3,7 @@ import type { AbsencePostStore } from "./absence-posts.ts";
 interface PostState {
   readonly version: number;
   readonly deleted: boolean;
+  readonly replyId?: string | undefined;
 }
 
 export function createFakePostStore(): AbsencePostStore {
@@ -14,7 +15,7 @@ export function createFakePostStore(): AbsencePostStore {
       if (known !== undefined && (known.deleted || known.version >= version.getTime())) {
         return Promise.resolve(false);
       }
-      posts.set(messageId, { version: version.getTime(), deleted: false });
+      posts.set(messageId, { ...known, version: version.getTime(), deleted: false });
       return Promise.resolve(true);
     },
     isNewest: (messageId, version) => {
@@ -24,10 +25,16 @@ export function createFakePostStore(): AbsencePostStore {
       );
     },
     markDeleted: (messageId, at) => {
-      posts.set(messageId, {
-        version: posts.get(messageId)?.version ?? at.getTime(),
-        deleted: true,
-      });
+      const known = posts.get(messageId);
+      posts.set(messageId, { ...known, version: known?.version ?? at.getTime(), deleted: true });
+      return Promise.resolve();
+    },
+    replyOf: (messageId) => Promise.resolve(posts.get(messageId)?.replyId),
+    rememberReply: (messageId, replyId) => {
+      const known = posts.get(messageId);
+      if (known !== undefined) {
+        posts.set(messageId, { ...known, replyId: replyId ?? undefined });
+      }
       return Promise.resolve();
     },
     exclusively: (work) => {

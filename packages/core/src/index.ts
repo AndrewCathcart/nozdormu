@@ -18,6 +18,7 @@ export type { DispatchResult, PressResult, Registry } from "./registry.ts";
 export {
   createChannelNamer,
   createChannelPublisher,
+  createChannelReplier,
   createRecentPostReader,
   registerGuildCommands,
   routeChannelPosts,
@@ -27,6 +28,7 @@ export type {
   ChannelMessage,
   ChannelNamer,
   ChannelPublisher,
+  ChannelReplier,
   RecentPost,
   RecentPostReader,
 } from "./discord.ts";

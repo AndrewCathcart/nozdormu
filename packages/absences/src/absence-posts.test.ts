@@ -93,4 +93,25 @@ describe("absence post store", () => {
 
     expect(await store.exclusively(() => Promise.resolve("recorded"))).toBe("recorded");
   });
+
+  it("has no reply for a post it hasn't replied to", async () => {
+    const store = createAbsencePostStore(database.db);
+    await store.claim("500000000000000107", posted);
+
+    expect(await store.replyOf("500000000000000107")).toBeUndefined();
+  });
+
+  it("remembers its reply to a post, and forgets it", async () => {
+    const store = createAbsencePostStore(database.db);
+    await store.claim("500000000000000108", posted);
+
+    await store.rememberReply("500000000000000108", "700000000000000108");
+    const remembered = await store.replyOf("500000000000000108");
+    await store.rememberReply("500000000000000108", null);
+
+    expect([remembered, await store.replyOf("500000000000000108")]).toEqual([
+      "700000000000000108",
+      undefined,
+    ]);
+  });
 });

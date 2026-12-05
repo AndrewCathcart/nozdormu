@@ -1,4 +1,4 @@
-import type { ChannelPost, ChannelPublisher, Feature, Logger } from "@nozdormu/core";
+import type { ChannelPost, ChannelReplier, Feature, Logger } from "@nozdormu/core";
 import type { AbsenceChannelStore } from "./absence-channels.ts";
 import type { AbsencePostStore } from "./absence-posts.ts";
 import type { AbsenceReader, AbsenceReading } from "./absence-reader.ts";
@@ -17,7 +17,7 @@ export interface AbsenceFeatureDeps {
   readonly sheet: AbsenceSheet;
   readonly watchedChannels: AbsenceChannelStore;
   readonly posts: AbsencePostStore;
-  readonly publish: ChannelPublisher;
+  readonly replies: ChannelReplier;
   readonly now: () => Date;
   readonly logger: Pick<Logger, "info" | "error">;
 }
@@ -64,12 +64,22 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
     return watching;
   };
 
-  const reply = (post: ChannelPost, content: string): Promise<void> =>
-    deps.publish(deps.channelId, {
-      content,
-      message_reference: { message_id: post.id, fail_if_not_exists: true },
-      allowed_mentions: { parse: [], replied_user: false },
-    });
+  const showReply = async (post: ChannelPost, content: string): Promise<void> => {
+    const earlier = await deps.posts.replyOf(post.id);
+    if (earlier !== undefined && (await deps.replies.edit(deps.channelId, earlier, content))) {
+      return;
+    }
+    const replyId = await deps.replies.reply(deps.channelId, post.id, content);
+    await deps.posts.rememberReply(post.id, replyId);
+  };
+
+  const withdrawReply = async (postId: string): Promise<void> => {
+    const earlier = await deps.posts.replyOf(postId);
+    if (earlier !== undefined) {
+      await deps.replies.remove(deps.channelId, earlier);
+      await deps.posts.rememberReply(postId, null);
+    }
+  };
 
   const changeSheet = (post: ChannelPost, version: Date, reading: AbsenceReading) =>
     deps.posts.exclusively(async (): Promise<Outcome> => {
@@ -110,7 +120,9 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
       ? await changeSheet(post, version, await deps.read(post.content, ukDay(post.createdAt)))
       : { outcome: "superseded" };
     if ("reply" in result) {
-      await reply(post, result.reply);
+      await showReply(post, result.reply);
+    } else if (result.outcome === "chat") {
+      await withdrawReply(post.id);
     }
     deps.logger.info(
       {
@@ -140,7 +152,7 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
         { event: "absences.failed", messageId: post.id, err: error },
         "Couldn't handle an absences post",
       );
-      await reply(post, failedReply).catch((replyError: unknown) => {
+      await showReply(post, failedReply).catch((replyError: unknown) => {
         deps.logger.error(
           { event: "absences.reply_failed", messageId: post.id, err: replyError },
           "Couldn't say an absences post failed",
@@ -173,6 +185,7 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
               const removed = await deps.posts.exclusively(() =>
                 deps.sheet.removeAbsences(deleted.id),
               );
+              await withdrawReply(deleted.id);
               deps.logger.info(
                 { event: "absences.handled", messageId: deleted.id, deleted: true, removed },
                 "Handled an absences post",

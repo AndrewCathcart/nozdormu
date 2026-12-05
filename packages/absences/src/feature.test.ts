@@ -1,4 +1,4 @@
-import type { ChannelMessage, ChannelPost, ChannelWatcher, Logger } from "@nozdormu/core";
+import type { ChannelPost, ChannelReplier, ChannelWatcher, Logger } from "@nozdormu/core";
 import { describe, expect, it, vi } from "vitest";
 import type { AbsenceChannelStore } from "./absence-channels.ts";
 import type { AbsenceReader, AbsenceReading } from "./absence-reader.ts";
@@ -46,6 +46,55 @@ function edit(overrides: Partial<ChannelPost> = {}): ChannelPost {
   return post({ editedAt: new Date("2026-12-05T12:00:04Z"), ...overrides });
 }
 
+interface FakeReply {
+  readonly id: string;
+  readonly postId: string;
+  content: string;
+  deleted: boolean;
+}
+
+function createFakeReplier() {
+  const replies: FakeReply[] = [];
+  const live = (replyId: string): FakeReply | undefined =>
+    replies.find((reply) => reply.id === replyId && !reply.deleted);
+  const replier: ChannelReplier = {
+    reply: (channelId, postId, content) => {
+      expect(channelId).toBe(absencesChannelId);
+      const id = String(700_000_000_000_000_000n + BigInt(replies.length + 1));
+      replies.push({ id, postId, content, deleted: false });
+      return Promise.resolve(id);
+    },
+    edit: (_channelId, replyId, content) => {
+      const reply = live(replyId);
+      if (reply !== undefined) {
+        reply.content = content;
+      }
+      return Promise.resolve(reply !== undefined);
+    },
+    remove: (_channelId, replyId) => {
+      const reply = live(replyId);
+      if (reply !== undefined) {
+        reply.deleted = true;
+      }
+      return Promise.resolve();
+    },
+  };
+  return {
+    replier,
+    visible: () =>
+      replies.filter((reply) => !reply.deleted).map(({ postId, content }) => ({ postId, content })),
+    sent: () => replies.length,
+    deleteByHand: (index: number) => {
+      const reply = replies[index];
+      if (reply !== undefined) {
+        reply.deleted = true;
+      }
+    },
+  };
+}
+
+const replyOn = (postId: string, content: string) => [{ postId, content }];
+
 interface SetUpOptions {
   readonly readings?: readonly (AbsenceReading | Error)[];
   readonly absences?: readonly (readonly (string | number)[])[];
@@ -86,9 +135,7 @@ function setUp(options: SetUpOptions = {}) {
   };
   const posts = createFakePostStore();
   const sheet = createAbsenceSheet({ api: fake.api, spreadsheetId });
-  const publish = vi.fn<(channelId: string, message: ChannelMessage) => Promise<void>>(() =>
-    Promise.resolve(),
-  );
+  const replies = createFakeReplier();
   const logger = {
     info: vi.fn<Logger["info"]>(),
     error: vi.fn<Logger["error"]>(),
@@ -100,7 +147,7 @@ function setUp(options: SetUpOptions = {}) {
       sheet,
       watchedChannels,
       posts,
-      publish,
+      replies: replies.replier,
       now: () => options.now ?? new Date("2026-12-05T12:00:05Z"),
       logger,
     });
@@ -110,21 +157,12 @@ function setUp(options: SetUpOptions = {}) {
     }
     return watcher;
   };
-  return { fake, read, publish, logger, watcher: startWatcher(), startWatcher };
+  return { fake, read, replies, logger, watcher: startWatcher(), startWatcher };
 }
-
-const replyTo = (messageId: string, content: string) => [
-  absencesChannelId,
-  {
-    content,
-    message_reference: { message_id: messageId, fail_if_not_exists: true },
-    allowed_mentions: { parse: [], replied_user: false },
-  },
-];
 
 describe("a new post in the absences channel", () => {
   it("records the days away for the author's player and replies with them, pinging nobody", async () => {
-    const { fake, publish, watcher } = setUp({
+    const { fake, replies, watcher } = setUp({
       readings: [
         away(
           { first: "2027-01-04", last: "2027-01-06" },
@@ -139,9 +177,9 @@ describe("a new post in the absences channel", () => {
       ["Brightwhisker", fourthJan2027, sixthJan2027, "", sixthJan2027, "500000000000000001"],
       ["Brightwhisker", twentiethJan2027, "", "", twentiethJan2027, "500000000000000001"],
     ]);
-    expect(publish.mock.calls).toEqual([
-      replyTo("500000000000000001", "Got it: away 4–6 Jan and 20 Jan."),
-    ]);
+    expect(replies.visible()).toEqual(
+      replyOn("500000000000000001", "Got it: away 4–6 Jan and 20 Jan."),
+    );
   });
 
   it("reads the post's dates from the UK day it was posted", async () => {
@@ -155,40 +193,40 @@ describe("a new post in the absences channel", () => {
   });
 
   it("ignores chat: no row and no reply", async () => {
-    const { fake, publish, watcher } = setUp({ readings: [{ kind: "not_absence" }] });
+    const { fake, replies, watcher } = setUp({ readings: [{ kind: "not_absence" }] });
 
     await watcher.seen(post({ content: "anyone got a spare flask?" }));
 
     expect(fake.batches).toEqual([]);
-    expect(publish).not.toHaveBeenCalled();
+    expect(replies.sent()).toBe(0);
   });
 
   it("asks the author to say which days when they're unclear, and records nothing", async () => {
-    const { fake, publish, watcher } = setUp({ readings: [{ kind: "unclear" }] });
+    const { fake, replies, watcher } = setUp({ readings: [{ kind: "unclear" }] });
 
     await watcher.seen(post({ content: "might be away a few days next month" }));
 
     expect(fake.batches).toEqual([]);
-    expect(publish.mock.calls).toEqual([
-      replyTo(
+    expect(replies.visible()).toEqual(
+      replyOn(
         "500000000000000001",
         "I couldn't tell which days you'll be away, so I haven't recorded anything. Could you edit your post to give the dates, like \"away 4–6 Jan\"?",
       ),
-    ]);
+    );
   });
 
   it("tells an author who isn't on the roster that an officer needs to add them, and records nothing", async () => {
-    const { fake, publish, watcher } = setUp();
+    const { fake, replies, watcher } = setUp();
 
     await watcher.seen(post({ nickname: "Mossbeard" }));
 
     expect(fake.batches).toEqual([]);
-    expect(publish.mock.calls).toEqual([
-      replyTo(
+    expect(replies.visible()).toEqual(
+      replyOn(
         "500000000000000001",
         "I couldn't find you on the roster, so I haven't recorded this. An officer needs to add you; then edit this post and I'll record it.",
       ),
-    ]);
+    );
   });
 
   it.each([
@@ -202,12 +240,12 @@ describe("a new post in the absences channel", () => {
     ["Discord itself, such as a pin notice", { system: true }],
     ["nobody in text, such as a picture on its own", { content: "" }],
   ])("ignores a post by %s without reading it", async (_, overrides) => {
-    const { read, publish, watcher } = setUp();
+    const { read, replies, watcher } = setUp();
 
     await watcher.seen(post(overrides));
 
     expect(read).not.toHaveBeenCalled();
-    expect(publish).not.toHaveBeenCalled();
+    expect(replies.sent()).toBe(0);
   });
 
   it("ignores posts in other channels", async () => {
@@ -220,16 +258,16 @@ describe("a new post in the absences channel", () => {
 
   it("tells the author it couldn't read the post when something fails, and logs why without the post's text", async () => {
     const failure = new Error("Haiku declined to read the post.");
-    const { publish, logger, watcher } = setUp({ readings: [failure] });
+    const { replies, logger, watcher } = setUp({ readings: [failure] });
 
     await watcher.seen(post());
 
-    expect(publish.mock.calls).toEqual([
-      replyTo(
+    expect(replies.visible()).toEqual(
+      replyOn(
         "500000000000000001",
         "Sorry, I couldn't read this just now. If it's an absence, please tell an officer.",
       ),
-    ]);
+    );
     expect(logger.error).toHaveBeenCalledWith(
       { event: "absences.failed", messageId: "500000000000000001", err: failure },
       "Couldn't handle an absences post",
@@ -263,7 +301,7 @@ describe("an edited post in the absences channel", () => {
   const watchedSince = new Date("2026-12-05T11:00:00Z");
 
   it("replaces the post's rows and replies again", async () => {
-    const { fake, publish, watcher } = setUp({
+    const { fake, replies, watcher } = setUp({
       absences: recorded,
       watchedSince,
       readings: [away({ first: "2027-01-20", last: "2027-01-20" })],
@@ -276,11 +314,11 @@ describe("an edited post in the absences channel", () => {
       ["Brightwhisker", twentiethJan2027, "", "", twentiethJan2027, "500000000000000001"],
       ["Emberfall", christmasEve2026, "", "dentist", christmasEve2026],
     ]);
-    expect(publish.mock.calls).toEqual([replyTo("500000000000000001", "Got it: away 20 Jan.")]);
+    expect(replies.visible()).toEqual(replyOn("500000000000000001", "Got it: away 20 Jan."));
   });
 
   it("removes the post's rows, and says so, when it no longer says the author is away", async () => {
-    const { fake, publish, watcher } = setUp({
+    const { fake, replies, watcher } = setUp({
       absences: recorded,
       watchedSince,
       readings: [{ kind: "not_absence" }],
@@ -292,16 +330,16 @@ describe("an edited post in the absences channel", () => {
       heading,
       ["Emberfall", christmasEve2026, "", "dentist", christmasEve2026],
     ]);
-    expect(publish.mock.calls).toEqual([
-      replyTo(
+    expect(replies.visible()).toEqual(
+      replyOn(
         "500000000000000001",
         "Got it: this post no longer says you'll be away, so I've removed it.",
       ),
-    ]);
+    );
   });
 
   it("stays quiet when a chat post is edited and is still chat", async () => {
-    const { fake, read, publish, watcher } = setUp({
+    const { fake, read, replies, watcher } = setUp({
       watchedSince,
       readings: [{ kind: "not_absence" }],
     });
@@ -310,11 +348,11 @@ describe("an edited post in the absences channel", () => {
 
     expect(read).toHaveBeenCalledTimes(1);
     expect(fake.batches).toEqual([]);
-    expect(publish).not.toHaveBeenCalled();
+    expect(replies.sent()).toBe(0);
   });
 
   it("removes the post's rows and asks again when its days become unclear", async () => {
-    const { fake, publish, watcher } = setUp({
+    const { fake, replies, watcher } = setUp({
       absences: recorded,
       watchedSince,
       readings: [{ kind: "unclear" }],
@@ -323,7 +361,7 @@ describe("an edited post in the absences channel", () => {
     await watcher.seen(edit({ content: "away at some point" }));
 
     expect(fake.values("Absences").map((row) => row[0])).toEqual(["Player", "Emberfall"]);
-    expect(publish).toHaveBeenCalledTimes(1);
+    expect(replies.sent()).toBe(1);
   });
 
   it("removes the post's rows when its author is no longer on the roster", async () => {
@@ -355,15 +393,91 @@ describe("an edited post in the absences channel", () => {
   });
 });
 
+describe("the bot's reply to a post", () => {
+  const watchedSince = new Date("2026-12-05T11:00:00Z");
+
+  it("is edited, not sent again, when the post is edited", async () => {
+    const { replies, watcher } = setUp({
+      watchedSince,
+      readings: [
+        away({ first: "2027-01-04", last: "2027-01-06" }),
+        away({ first: "2027-01-20", last: "2027-01-20" }),
+      ],
+    });
+
+    await watcher.seen(post());
+    await watcher.seen(edit({ content: "away 20 Jan instead" }));
+
+    expect(replies.sent()).toBe(1);
+    expect(replies.visible()).toEqual(replyOn("500000000000000001", "Got it: away 20 Jan."));
+  });
+
+  it("is sent again when someone deleted the earlier one", async () => {
+    const { replies, watcher } = setUp({
+      watchedSince,
+      readings: [
+        away({ first: "2027-01-04", last: "2027-01-06" }),
+        away({ first: "2027-01-20", last: "2027-01-20" }),
+      ],
+    });
+    await watcher.seen(post());
+    replies.deleteByHand(0);
+
+    await watcher.seen(edit({ content: "away 20 Jan instead" }));
+
+    expect(replies.visible()).toEqual(replyOn("500000000000000001", "Got it: away 20 Jan."));
+  });
+
+  it("says the absence was removed when the post is edited into chat", async () => {
+    const { replies, watcher } = setUp({
+      watchedSince,
+      readings: [away({ first: "2027-01-04", last: "2027-01-06" }), { kind: "not_absence" }],
+    });
+
+    await watcher.seen(post());
+    await watcher.seen(edit({ content: "scratch that, I can make it" }));
+
+    expect(replies.visible()).toEqual(
+      replyOn(
+        "500000000000000001",
+        "Got it: this post no longer says you'll be away, so I've removed it.",
+      ),
+    );
+  });
+
+  it("is deleted when a post it asked about is edited into chat", async () => {
+    const { replies, watcher } = setUp({
+      watchedSince,
+      readings: [{ kind: "unclear" }, { kind: "not_absence" }],
+    });
+
+    await watcher.seen(post({ content: "away for a bit" }));
+    await watcher.seen(edit({ content: "never mind, wrong channel" }));
+
+    expect(replies.visible()).toEqual([]);
+  });
+
+  it("is deleted, with nothing said, when the post is deleted", async () => {
+    const { fake, replies, watcher } = setUp({ watchedSince });
+
+    await watcher.seen(post());
+    await watcher.deleted({ id: "500000000000000001", channelId: absencesChannelId });
+
+    expect(replies.visible()).toEqual([]);
+    expect(replies.sent()).toBe(1);
+    expect(fake.values("Absences").map((row) => row[0])).toEqual(["Player", "Emberfall"]);
+  });
+});
+
 describe("an update that doesn't change the post", () => {
   it("is ignored, such as a pin, a thread starting from the post or a link preview appearing", async () => {
-    const { read, publish, watcher } = setUp();
+    const { read, replies, watcher } = setUp();
 
     await watcher.seen(post());
     await watcher.seen(post());
 
     expect(read).toHaveBeenCalledTimes(1);
-    expect(publish).toHaveBeenCalledTimes(1);
+    expect(replies.sent()).toBe(1);
   });
 
   it("is ignored after a restart too", async () => {
@@ -380,7 +494,7 @@ describe("an update that doesn't change the post", () => {
 
 describe("a deleted post in the absences channel", () => {
   it("deletes the post's rows without replying", async () => {
-    const { fake, publish, watcher } = setUp({
+    const { fake, replies, watcher } = setUp({
       absences: [
         heading,
         ["Brightwhisker", fourthJan2027, sixthJan2027, "", "", "500000000000000001"],
@@ -394,7 +508,7 @@ describe("a deleted post in the absences channel", () => {
       heading,
       ["Emberfall", christmasEve2026, "", "dentist", christmasEve2026],
     ]);
-    expect(publish).not.toHaveBeenCalled();
+    expect(replies.sent()).toBe(0);
   });
 
   it("ignores deletes in other channels", async () => {
@@ -410,7 +524,7 @@ describe("a deleted post in the absences channel", () => {
 
 describe("changes arriving while a post is being read", () => {
   it("keeps only the edit when the post is edited while it's being read", async () => {
-    const { fake, read, publish, watcher } = setUp();
+    const { fake, read, replies, watcher } = setUp();
     const firstReading = Promise.withResolvers<AbsenceReading>();
     read
       .mockImplementationOnce(() => firstReading.promise)
@@ -427,11 +541,11 @@ describe("changes arriving while a post is being read", () => {
     expect(fake.values("Absences").slice(2)).toEqual([
       ["Brightwhisker", twentiethJan2027, "", "", twentiethJan2027, "500000000000000001"],
     ]);
-    expect(publish.mock.calls).toEqual([replyTo("500000000000000001", "Got it: away 20 Jan.")]);
+    expect(replies.visible()).toEqual(replyOn("500000000000000001", "Got it: away 20 Jan."));
   });
 
   it("records nothing and stays quiet when the post is deleted while it's being read", async () => {
-    const { fake, read, publish, watcher } = setUp();
+    const { fake, read, replies, watcher } = setUp();
     const reading = Promise.withResolvers<AbsenceReading>();
     read.mockImplementationOnce(() => reading.promise);
 
@@ -444,7 +558,7 @@ describe("changes arriving while a post is being read", () => {
     await Promise.all([created, deleted]);
 
     expect(fake.values("Absences").map((row) => row[0])).toEqual(["Player", "Emberfall"]);
-    expect(publish).not.toHaveBeenCalled();
+    expect(replies.sent()).toBe(0);
   });
 
   it("doesn't read an older version still waiting its turn once a newer one has arrived", async () => {
@@ -470,13 +584,13 @@ describe("changes arriving while a post is being read", () => {
 
 describe("two copies of the bot running at once, as during a deploy", () => {
   it("handle each version of a post once between them", async () => {
-    const { read, publish, watcher, startWatcher } = setUp();
+    const { read, replies, watcher, startWatcher } = setUp();
     const otherCopy = startWatcher();
 
     await Promise.all([watcher.seen(post()), otherCopy.seen(post())]);
 
     expect(read).toHaveBeenCalledTimes(1);
-    expect(publish).toHaveBeenCalledTimes(1);
+    expect(replies.sent()).toBe(1);
   });
 });
 

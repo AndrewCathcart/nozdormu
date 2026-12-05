@@ -6,6 +6,8 @@ export interface AbsencePostStore {
   readonly isNewest: (messageId: string, version: Date) => Promise<boolean>;
   readonly markDeleted: (messageId: string, at: Date) => Promise<void>;
   readonly exclusively: <T>(work: () => Promise<T>) => Promise<T>;
+  readonly replyOf: (messageId: string) => Promise<string | undefined>;
+  readonly rememberReply: (messageId: string, replyId: string | null) => Promise<void>;
 }
 
 const sheetLockKey = 2_026_120_551;
@@ -42,6 +44,16 @@ export function createAbsencePostStore(db: Database): AbsencePostStore {
         .insert(absencePosts)
         .values({ messageId, version: at, deleted: true })
         .onConflictDoUpdate({ target: absencePosts.messageId, set: { deleted: true } });
+    },
+    replyOf: async (messageId) => {
+      const [row] = await db
+        .select({ replyId: absencePosts.replyId })
+        .from(absencePosts)
+        .where(eq(absencePosts.messageId, messageId));
+      return row?.replyId ?? undefined;
+    },
+    rememberReply: async (messageId, replyId) => {
+      await db.update(absencePosts).set({ replyId }).where(eq(absencePosts.messageId, messageId));
     },
     exclusively: (work) =>
       db.transaction(async (tx) => {

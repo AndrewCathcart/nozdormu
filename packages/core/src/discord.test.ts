@@ -1,7 +1,12 @@
 import { ChannelType, Routes } from "discord-api-types/v10";
-import type { REST } from "discord.js";
+import { DiscordAPIError, type REST } from "discord.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createChannelNamer, createChannelPublisher, createRecentPostReader } from "./discord.ts";
+import {
+  createChannelNamer,
+  createChannelPublisher,
+  createChannelReplier,
+  createRecentPostReader,
+} from "./discord.ts";
 
 const botUserId = "900000000000000009";
 const channelId = "300000000000000003";
@@ -158,5 +163,92 @@ describe("createChannelNamer", () => {
       body: { name: "⏳made-up-in-10m" },
       reason: "Made-up reason",
     });
+  });
+});
+
+function unknownMessage(method: string, url: string): DiscordAPIError {
+  return new DiscordAPIError({ code: 10008, message: "Unknown Message" }, 10008, 404, method, url, {
+    body: undefined,
+  });
+}
+
+describe("createChannelReplier", () => {
+  const postId = "500000000000000001";
+  const replyId = "500000000000000009";
+
+  function createFakeReplyRest() {
+    return {
+      post: vi.fn<REST["post"]>().mockResolvedValue({ id: replyId }),
+      patch: vi.fn<REST["patch"]>().mockResolvedValue({ id: replyId }),
+      delete: vi.fn<REST["delete"]>().mockResolvedValue(undefined),
+    } satisfies Pick<REST, "post" | "patch" | "delete">;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("replies to a post without pinging anyone, and gives back the reply's ID", async () => {
+    const rest = createFakeReplyRest();
+
+    const id = await createChannelReplier(rest).reply(channelId, postId, "Got it.");
+
+    expect(id).toBe(replyId);
+    expect(rest.post).toHaveBeenCalledExactlyOnceWith(Routes.channelMessages(channelId), {
+      body: {
+        content: "Got it.",
+        message_reference: { message_id: postId, fail_if_not_exists: true },
+        allowed_mentions: { parse: [], replied_user: false },
+      },
+    });
+  });
+
+  it("edits a reply, still pinging nobody", async () => {
+    const rest = createFakeReplyRest();
+
+    const edited = await createChannelReplier(rest).edit(channelId, replyId, "Got it, again.");
+
+    expect(edited).toBe(true);
+    expect(rest.patch).toHaveBeenCalledExactlyOnceWith(Routes.channelMessage(channelId, replyId), {
+      body: { content: "Got it, again.", allowed_mentions: { parse: [], replied_user: false } },
+    });
+  });
+
+  it("says so when the reply to edit has been deleted", async () => {
+    const rest = createFakeReplyRest();
+    rest.patch.mockRejectedValueOnce(
+      unknownMessage("PATCH", Routes.channelMessage(channelId, replyId)),
+    );
+
+    expect(await createChannelReplier(rest).edit(channelId, replyId, "Got it, again.")).toBe(false);
+  });
+
+  it("deletes a reply, and doesn't mind when it's already gone", async () => {
+    const rest = createFakeReplyRest();
+    rest.delete.mockRejectedValueOnce(
+      unknownMessage("DELETE", Routes.channelMessage(channelId, replyId)),
+    );
+
+    await createChannelReplier(rest).remove(channelId, replyId);
+
+    expect(rest.delete).toHaveBeenCalledExactlyOnceWith(Routes.channelMessage(channelId, replyId));
+  });
+
+  it("waits a second and a half after each change before the next, to stay clear of rate limits", async () => {
+    const rest = createFakeReplyRest();
+    const replier = createChannelReplier(rest);
+
+    await replier.reply(channelId, postId, "First");
+    const edit = replier.edit(channelId, replyId, "Second");
+    await vi.advanceTimersByTimeAsync(1_499);
+    expect(rest.patch).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    await edit;
+    expect(rest.patch).toHaveBeenCalledTimes(1);
   });
 });

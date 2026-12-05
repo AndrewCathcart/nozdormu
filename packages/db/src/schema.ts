@@ -285,4 +285,5 @@ export const absencePosts = pgTable("absence_posts", {
   messageId: text("message_id").primaryKey(),
   version: timestamp("version", { withTimezone: true }).notNull(),
   deleted: boolean("deleted").notNull().default(false),
+  replyId: text("reply_id"),
 });

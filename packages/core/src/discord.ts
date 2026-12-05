@@ -5,7 +5,14 @@ import {
   type RESTPostAPIChannelMessageJSONBody,
   type RESTPostAPIInteractionCallbackJSONBody,
 } from "discord-api-types/v10";
-import { type Client, Events, type Message, type RawFile, type REST } from "discord.js";
+import {
+  type Client,
+  DiscordAPIError,
+  Events,
+  type Message,
+  type RawFile,
+  type REST,
+} from "discord.js";
 import type { Logger } from "pino";
 import { z } from "zod";
 import type { GuildTarget } from "./command-registration.ts";
@@ -228,6 +235,72 @@ export function createChannelPublisher(rest: Pick<REST, "post">): ChannelPublish
     );
     ready = posted.then(pause, pause);
     await posted;
+  };
+}
+
+export interface ChannelReplier {
+  readonly reply: (channelId: string, postId: string, content: string) => Promise<string>;
+  readonly edit: (channelId: string, replyId: string, content: string) => Promise<boolean>;
+  readonly remove: (channelId: string, replyId: string) => Promise<void>;
+}
+
+const unknownMessageCode = 10008;
+const noPings = {
+  parse: [],
+  replied_user: false,
+} satisfies RESTPostAPIChannelMessageJSONBody["allowed_mentions"];
+const postedMessage = z.object({ id: z.string() });
+
+function isGone(error: unknown): boolean {
+  return error instanceof DiscordAPIError && error.code === unknownMessageCode;
+}
+
+export function createChannelReplier(
+  rest: Pick<REST, "post" | "patch" | "delete">,
+): ChannelReplier {
+  let ready = Promise.resolve();
+  const paced = <T>(send: () => Promise<T>): Promise<T> => {
+    const sent = ready.then(send);
+    ready = sent.then(pause, pause);
+    return sent;
+  };
+  return {
+    reply: async (channelId, postId, content) => {
+      const posted = await paced(() =>
+        rest.post(Routes.channelMessages(channelId), {
+          body: {
+            content,
+            message_reference: { message_id: postId, fail_if_not_exists: true },
+            allowed_mentions: noPings,
+          } satisfies RESTPostAPIChannelMessageJSONBody,
+        }),
+      );
+      return postedMessage.parse(posted).id;
+    },
+    edit: async (channelId, replyId, content) => {
+      try {
+        await paced(() =>
+          rest.patch(Routes.channelMessage(channelId, replyId), {
+            body: { content, allowed_mentions: noPings },
+          }),
+        );
+        return true;
+      } catch (error) {
+        if (isGone(error)) {
+          return false;
+        }
+        throw error;
+      }
+    },
+    remove: async (channelId, replyId) => {
+      try {
+        await paced(() => rest.delete(Routes.channelMessage(channelId, replyId)));
+      } catch (error) {
+        if (!isGone(error)) {
+          throw error;
+        }
+      }
+    },
   };
 }
 
