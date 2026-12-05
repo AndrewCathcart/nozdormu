@@ -70,7 +70,9 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
       return;
     }
     const replyId = await deps.replies.reply(deps.channelId, post.id, content);
-    await deps.posts.rememberReply(post.id, replyId);
+    if (replyId !== undefined) {
+      await deps.posts.rememberReply(post.id, replyId);
+    }
   };
 
   const withdrawReply = async (postId: string): Promise<void> => {

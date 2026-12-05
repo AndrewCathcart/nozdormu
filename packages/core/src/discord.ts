@@ -239,17 +239,40 @@ export function createChannelPublisher(rest: Pick<REST, "post">): ChannelPublish
 }
 
 export interface ChannelReplier {
-  readonly reply: (channelId: string, postId: string, content: string) => Promise<string>;
+  readonly reply: (
+    channelId: string,
+    postId: string,
+    content: string,
+  ) => Promise<string | undefined>;
   readonly edit: (channelId: string, replyId: string, content: string) => Promise<boolean>;
   readonly remove: (channelId: string, replyId: string) => Promise<void>;
 }
 
 const unknownMessageCode = 10008;
+const invalidFormBodyCode = 50035;
 const noPings = {
   parse: [],
   replied_user: false,
 } satisfies RESTPostAPIChannelMessageJSONBody["allowed_mentions"];
 const postedMessage = z.object({ id: z.string() });
+const referenceProblems = z.object({
+  errors: z.object({
+    message_reference: z.record(z.string(), z.array(z.object({ code: z.string() }))),
+  }),
+});
+
+function isReplyToDeletedPost(error: unknown): boolean {
+  if (!(error instanceof DiscordAPIError) || error.code !== invalidFormBodyCode) {
+    return false;
+  }
+  const parsed = referenceProblems.safeParse(error.rawError);
+  return (
+    parsed.success &&
+    Object.values(parsed.data.errors.message_reference)
+      .flat()
+      .some((problem) => problem.code === "MESSAGE_REFERENCE_UNKNOWN_MESSAGE")
+  );
+}
 
 function isGone(error: unknown): boolean {
   return error instanceof DiscordAPIError && error.code === unknownMessageCode;
@@ -266,16 +289,23 @@ export function createChannelReplier(
   };
   return {
     reply: async (channelId, postId, content) => {
-      const posted = await paced(() =>
-        rest.post(Routes.channelMessages(channelId), {
-          body: {
-            content,
-            message_reference: { message_id: postId, fail_if_not_exists: true },
-            allowed_mentions: noPings,
-          } satisfies RESTPostAPIChannelMessageJSONBody,
-        }),
-      );
-      return postedMessage.parse(posted).id;
+      try {
+        const posted = await paced(() =>
+          rest.post(Routes.channelMessages(channelId), {
+            body: {
+              content,
+              message_reference: { message_id: postId, fail_if_not_exists: true },
+              allowed_mentions: noPings,
+            } satisfies RESTPostAPIChannelMessageJSONBody,
+          }),
+        );
+        return postedMessage.parse(posted).id;
+      } catch (error) {
+        if (isReplyToDeletedPost(error)) {
+          return undefined;
+        }
+        throw error;
+      }
     },
     edit: async (channelId, replyId, content) => {
       try {

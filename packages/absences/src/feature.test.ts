@@ -55,11 +55,15 @@ interface FakeReply {
 
 function createFakeReplier() {
   const replies: FakeReply[] = [];
+  const gonePosts = new Set<string>();
   const live = (replyId: string): FakeReply | undefined =>
     replies.find((reply) => reply.id === replyId && !reply.deleted);
   const replier: ChannelReplier = {
     reply: (channelId, postId, content) => {
       expect(channelId).toBe(absencesChannelId);
+      if (gonePosts.has(postId)) {
+        return Promise.resolve(undefined);
+      }
       const id = String(700_000_000_000_000_000n + BigInt(replies.length + 1));
       replies.push({ id, postId, content, deleted: false });
       return Promise.resolve(id);
@@ -84,6 +88,9 @@ function createFakeReplier() {
     visible: () =>
       replies.filter((reply) => !reply.deleted).map(({ postId, content }) => ({ postId, content })),
     sent: () => replies.length,
+    postGone: (postId: string) => {
+      gonePosts.add(postId);
+    },
     deleteByHand: (index: number) => {
       const reply = replies[index];
       if (reply !== undefined) {
@@ -466,6 +473,18 @@ describe("the bot's reply to a post", () => {
     expect(replies.visible()).toEqual([]);
     expect(replies.sent()).toBe(1);
     expect(fake.values("Absences").map((row) => row[0])).toEqual(["Player", "Emberfall"]);
+  });
+});
+
+describe("a post deleted just before the bot replies", () => {
+  it("gets no reply, and no failure is logged", async () => {
+    const { replies, logger, watcher } = setUp();
+    replies.postGone("500000000000000001");
+
+    await watcher.seen(post());
+
+    expect(replies.visible()).toEqual([]);
+    expect(logger.error).not.toHaveBeenCalled();
   });
 });
 

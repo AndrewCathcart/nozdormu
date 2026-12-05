@@ -207,6 +207,51 @@ describe("createChannelReplier", () => {
     });
   });
 
+  it("gives back no reply when the post it would reply to has been deleted", async () => {
+    const rest = createFakeReplyRest();
+    rest.post.mockRejectedValueOnce(
+      new DiscordAPIError(
+        {
+          code: 50035,
+          message: "Invalid Form Body",
+          errors: {
+            message_reference: {
+              _errors: [{ code: "MESSAGE_REFERENCE_UNKNOWN_MESSAGE", message: "Unknown message" }],
+            },
+          },
+        },
+        50035,
+        400,
+        "POST",
+        Routes.channelMessages(channelId),
+        { body: undefined },
+      ),
+    );
+
+    expect(await createChannelReplier(rest).reply(channelId, postId, "Got it.")).toBeUndefined();
+  });
+
+  it("still fails on other problems with a reply", async () => {
+    const rest = createFakeReplyRest();
+    const tooLong = new DiscordAPIError(
+      {
+        code: 50035,
+        message: "Invalid Form Body",
+        errors: { content: { _errors: [{ code: "BASE_TYPE_MAX_LENGTH", message: "Too long" }] } },
+      },
+      50035,
+      400,
+      "POST",
+      Routes.channelMessages(channelId),
+      { body: undefined },
+    );
+    rest.post.mockRejectedValueOnce(tooLong);
+
+    await expect(createChannelReplier(rest).reply(channelId, postId, "Got it.")).rejects.toBe(
+      tooLong,
+    );
+  });
+
   it("edits a reply, still pinging nobody", async () => {
     const rest = createFakeReplyRest();
 
