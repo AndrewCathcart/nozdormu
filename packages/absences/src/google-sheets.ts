@@ -117,8 +117,10 @@ const tokenRenewalMarginMs = 60_000;
 const requestTimeoutMs = 30_000;
 const retryWaitsMs = [1_000, 2_000];
 
-function isWorthRetrying(status: number): boolean {
-  return status === 429 || status >= 500;
+type Repeat = "safe" | "only_if_refused";
+
+function isWorthRetrying(status: number, repeat: Repeat): boolean {
+  return status === 429 || (repeat === "safe" && status >= 500);
 }
 
 function wait(ms: number): Promise<void> {
@@ -174,19 +176,19 @@ async function sheetsFailure(response: Response): Promise<Error> {
 }
 
 export function createGoogleSheetsApi(deps: GoogleSheetsApiDeps): SheetsApi {
-  const send = async (url: string, init: RequestInit): Promise<Response> => {
+  const send = async (url: string, init: RequestInit, repeat: Repeat): Promise<Response> => {
     for (const [attempt, nextWait] of [...retryWaitsMs, undefined].entries()) {
       try {
         const response = await deps.fetch(url, {
           ...init,
           signal: AbortSignal.timeout(requestTimeoutMs),
         });
-        if (nextWait === undefined || !isWorthRetrying(response.status)) {
+        if (nextWait === undefined || !isWorthRetrying(response.status, repeat)) {
           return response;
         }
         await response.body?.cancel();
       } catch (error) {
-        if (nextWait === undefined) {
+        if (nextWait === undefined || repeat === "only_if_refused") {
           throw error;
         }
       }
@@ -202,14 +204,18 @@ export function createGoogleSheetsApi(deps: GoogleSheetsApiDeps): SheetsApi {
     if (cached !== undefined && now < cached.renewAt) {
       return cached.token;
     }
-    const response = await send(tokenUrl, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-        assertion: signedAssertion(deps.key, Math.floor(now / 1000)),
-      }).toString(),
-    });
+    const response = await send(
+      tokenUrl,
+      {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+          assertion: signedAssertion(deps.key, Math.floor(now / 1000)),
+        }).toString(),
+      },
+      "safe",
+    );
     if (!response.ok) {
       const refusal = tokenRefusal.safeParse(await readJson(response));
       const reason = refusal.success ? ` (${refusal.data.error})` : "";
@@ -226,9 +232,11 @@ export function createGoogleSheetsApi(deps: GoogleSheetsApiDeps): SheetsApi {
   };
 
   const getJson = async (url: string): Promise<unknown> => {
-    const response = await send(url, {
-      headers: { authorization: `Bearer ${await accessToken()}` },
-    });
+    const response = await send(
+      url,
+      { headers: { authorization: `Bearer ${await accessToken()}` } },
+      "safe",
+    );
     if (!response.ok) {
       throw await sheetsFailure(response);
     }
@@ -267,6 +275,7 @@ export function createGoogleSheetsApi(deps: GoogleSheetsApiDeps): SheetsApi {
           },
           body: JSON.stringify(body),
         },
+        "only_if_refused",
       );
       if (!response.ok) {
         throw await sheetsFailure(response);

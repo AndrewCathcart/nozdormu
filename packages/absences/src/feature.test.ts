@@ -62,12 +62,19 @@ interface FakeReply {
 
 function createFakeReplier() {
   const replies: FakeReply[] = [];
+  const nonces: string[] = [];
   const gonePosts = new Set<string>();
+  let failNextReply = false;
   const live = (replyId: string): FakeReply | undefined =>
     replies.find((reply) => reply.id === replyId && !reply.deleted);
   const replier: ChannelReplier = {
-    reply: (channelId, postId, content) => {
+    reply: (channelId, postId, content, nonce) => {
       expect(channelId).toBe(absencesChannelId);
+      nonces.push(nonce);
+      if (failNextReply) {
+        failNextReply = false;
+        return Promise.reject(new Error("Discord timed out"));
+      }
       if (gonePosts.has(postId)) {
         return Promise.resolve(undefined);
       }
@@ -95,6 +102,10 @@ function createFakeReplier() {
     visible: () =>
       replies.filter((reply) => !reply.deleted).map(({ postId, content }) => ({ postId, content })),
     sent: () => replies.length,
+    nonces: () => [...nonces],
+    failNextReply: () => {
+      failNextReply = true;
+    },
     postGone: (postId: string) => {
       gonePosts.add(postId);
     },
@@ -154,6 +165,9 @@ function setUp(options: SetUpOptions = {}) {
   const realSheet = createAbsenceSheet({ api: fake.api, spreadsheetId });
   const sheet = options.sheet?.(realSheet) ?? realSheet;
   const replies = createFakeReplier();
+  const nicknameOf = vi.fn<(userId: string) => Promise<string | null>>(() =>
+    Promise.resolve("Brightwhisker"),
+  );
   const logger = {
     info: vi.fn<Logger["info"]>(),
     error: vi.fn<Logger["error"]>(),
@@ -170,6 +184,7 @@ function setUp(options: SetUpOptions = {}) {
         expect(channelId).toBe(absencesChannelId);
         return Promise.resolve([...recentPosts]);
       },
+      nicknameOf,
       now: () => time,
       logger,
     });
@@ -185,6 +200,7 @@ function setUp(options: SetUpOptions = {}) {
     fake,
     read,
     replies,
+    nicknameOf,
     logger,
     watcher,
     checkJob,
@@ -228,7 +244,7 @@ describe("a new post in the absences channel", () => {
       post({ content: "away tomorrow", createdAt: new Date("2027-06-30T23:30:00Z") }),
     );
 
-    expect(read).toHaveBeenCalledWith("away tomorrow", "2027-07-01");
+    expect(read).toHaveBeenCalledWith("away tomorrow", { written: "2027-07-01" });
   });
 
   it("ignores chat: no row and no reply", async () => {
@@ -382,7 +398,7 @@ describe("an edited post in the absences channel", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
-  it("reads an edited post's dates as of the UK day it was edited", async () => {
+  it("tells Haiku the UK days an edited post was written and edited", async () => {
     const { read, watcher } = setUp({
       watchedSince: new Date("2026-11-30T00:00:00Z"),
       now: new Date("2026-12-10T12:00:05Z"),
@@ -396,7 +412,10 @@ describe("an edited post in the absences channel", () => {
       }),
     );
 
-    expect(read).toHaveBeenCalledWith("actually away tomorrow", "2026-12-10");
+    expect(read).toHaveBeenCalledWith("actually away tomorrow", {
+      written: "2026-12-01",
+      edited: "2026-12-10",
+    });
   });
 });
 
@@ -631,25 +650,20 @@ describe("two copies of the bot running at once, as during a deploy", () => {
 });
 
 describe("a post whose handling failed", () => {
-  it("gets a reply saying the bot will keep trying, and the failure is logged without the post's text", async () => {
+  it("is logged without the post's text, and gets no reply while the bot will try again", async () => {
     const failure = new Error("Haiku declined to read the post.");
     const { replies, logger, watcher } = setUp({ readings: [failure] });
 
     await watcher.seen(post());
 
-    expect(replies.visible()).toEqual(
-      replyOn(
-        "500000000000000001",
-        "Sorry, I couldn't record this yet. I'll keep trying for a few minutes; if this message doesn't change to \"Got it\", please tell an officer.",
-      ),
-    );
+    expect(replies.sent()).toBe(0);
     expect(logger.error).toHaveBeenCalledWith(
       { event: "absences.failed", messageId: "500000000000000001", err: failure },
       "Couldn't handle an absences post",
     );
   });
 
-  it("is tried again by the check five minutes later, which updates the reply", async () => {
+  it("is tried again by the check five minutes later", async () => {
     const { fake, replies, watcher, check, later } = setUp({
       readings: [new Error("Overloaded"), away({ first: "2027-01-04", last: "2027-01-06" })],
     });
@@ -661,7 +675,6 @@ describe("a post whose handling failed", () => {
     expect(fake.values("Absences").slice(2)).toEqual([
       ["Brightwhisker", fourthJan2027, sixthJan2027, "", sixthJan2027, "500000000000000001"],
     ]);
-    expect(replies.sent()).toBe(1);
     expect(replies.visible()).toEqual(replyOn("500000000000000001", "Got it: away 4–6 Jan."));
   });
 
@@ -675,8 +688,10 @@ describe("a post whose handling failed", () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
-  it("is tried three times in all", async () => {
-    const { read, watcher, check, later } = setUp({ readings: [new Error("Overloaded")] });
+  it("is tried three times in all, after which the author is told the bot is having trouble", async () => {
+    const { read, replies, watcher, check, later } = setUp({
+      readings: [new Error("Overloaded")],
+    });
     await watcher.seen(post());
 
     for (const _ of [1, 2, 3]) {
@@ -685,6 +700,60 @@ describe("a post whose handling failed", () => {
     }
 
     expect(read).toHaveBeenCalledTimes(3);
+    expect(replies.visible()).toEqual(
+      replyOn(
+        "500000000000000001",
+        "I'm having trouble recording absences right now, so I couldn't record this. If it's an absence, please tell an officer.",
+      ),
+    );
+  });
+});
+
+describe("an edit that removes all the post's text, leaving a picture", () => {
+  it("takes back the absence without asking Haiku", async () => {
+    const { fake, read, replies, watcher } = setUp({
+      watchedSince: new Date("2026-12-05T11:00:00Z"),
+    });
+    await watcher.seen(post());
+
+    await watcher.seen(edit({ content: "" }));
+
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(fake.values("Absences").map((row) => row[0])).toEqual(["Player", "Emberfall"]);
+    expect(replies.visible()).toEqual(
+      replyOn(
+        "500000000000000001",
+        "Got it: this post no longer says you'll be away, so I've removed it.",
+      ),
+    );
+  });
+});
+
+describe("the bot's replies to one version of a post", () => {
+  it("carry the same nonce on every try, so Discord drops a repeat", async () => {
+    const { replies, watcher, check, later } = setUp({
+      watchedSince: new Date("2026-12-05T11:00:00Z"),
+    });
+    replies.failNextReply();
+    await watcher.seen(post());
+
+    later(6);
+    await check([post()]);
+
+    const [first, retried] = replies.nonces();
+    expect(retried).toBe(first);
+    expect(first?.length).toBeLessThanOrEqual(25);
+  });
+
+  it("carry a different nonce from the post's next version", async () => {
+    const { replies, watcher } = setUp({ watchedSince: new Date("2026-12-05T11:00:00Z") });
+    replies.postGone("500000000000000001");
+
+    await watcher.seen(post());
+    await watcher.seen(edit());
+
+    const [first, second] = replies.nonces();
+    expect(second).not.toBe(first);
   });
 });
 
@@ -695,7 +764,7 @@ describe("the check every few minutes", () => {
     expect(checkJob).toMatchObject({ name: "absences.check", intervalMs: 120_000 });
   });
 
-  it("handles posts made while the bot was offline, oldest first, skipping ones already handled", async () => {
+  it("handles posts made while the bot was offline, skipping ones already handled", async () => {
     const { read, watcher, check } = setUp({ watchedSince: new Date("2026-12-01T00:00:00Z") });
     await watcher.seen(post({ content: "handled before" }));
 
@@ -717,6 +786,30 @@ describe("the check every few minutes", () => {
       "handled before",
       "posted while offline",
       "posted later while offline",
+    ]);
+  });
+
+  it("looks up an author's server nickname only for a post it's about to handle", async () => {
+    const { fake, nicknameOf, watcher, check } = setUp({
+      watchedSince: new Date("2026-12-01T00:00:00Z"),
+    });
+    await watcher.seen(post());
+
+    await check([
+      post({ nickname: null }),
+      post({
+        id: "500000000000000002",
+        nickname: null,
+        createdAt: new Date("2026-12-05T12:10:00Z"),
+      }),
+    ]);
+
+    expect(nicknameOf.mock.calls).toEqual([["600000000000000001"]]);
+    expect(fake.values("Absences").map((row) => row[5])).toEqual([
+      "Message ID",
+      undefined,
+      "500000000000000001",
+      "500000000000000002",
     ]);
   });
 

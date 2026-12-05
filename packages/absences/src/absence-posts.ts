@@ -8,29 +8,38 @@ export interface DeletedPost {
 }
 
 export interface AbsencePostStore {
-  readonly claim: (messageId: string, version: Date, now: Date) => Promise<boolean>;
+  readonly claim: (
+    messageId: string,
+    channelId: string,
+    version: Date,
+    now: Date,
+  ) => Promise<number | undefined>;
   readonly isNewest: (messageId: string, version: Date) => Promise<boolean>;
   readonly finish: (messageId: string, version: Date, hasRows: boolean) => Promise<void>;
-  readonly markDeleted: (messageId: string, at: Date) => Promise<DeletedPost>;
+  readonly markDeleted: (messageId: string, channelId: string, at: Date) => Promise<DeletedPost>;
   readonly finishDelete: (messageId: string) => Promise<void>;
-  readonly unfinishedDeletes: () => Promise<string[]>;
-  readonly postsBetween: (oldestId: string, newestId: string) => Promise<string[]>;
+  readonly unfinishedDeletes: (channelId: string) => Promise<string[]>;
+  readonly postsBetween: (
+    channelId: string,
+    oldestId: string,
+    newestId: string,
+  ) => Promise<string[]>;
   readonly replyOf: (messageId: string) => Promise<string | undefined>;
   readonly rememberReply: (messageId: string, replyId: string | null) => Promise<void>;
   readonly exclusively: <T>(work: () => Promise<T>) => Promise<T>;
 }
 
+export const maxAttempts = 3;
 const claimLeaseMs = 5 * 60_000;
-const maxAttempts = 3;
 const sheetLockKey = 2_026_120_551;
 
 export function createAbsencePostStore(db: Database): AbsencePostStore {
   return {
-    claim: async (messageId, version, now) => {
+    claim: async (messageId, channelId, version, now) => {
       const leaseExpiredBefore = new Date(now.getTime() - claimLeaseMs);
-      const rows = await db
+      const [row] = await db
         .insert(absencePosts)
-        .values({ messageId, version, claimedAt: now })
+        .values({ messageId, channelId, version, claimedAt: now })
         .onConflictDoUpdate({
           target: absencePosts.messageId,
           set: {
@@ -48,8 +57,8 @@ export function createAbsencePostStore(db: Database): AbsencePostStore {
             )
           )`,
         })
-        .returning({ messageId: absencePosts.messageId });
-      return rows.length === 1;
+        .returning({ attempts: absencePosts.attempts });
+      return row?.attempts;
     },
     isNewest: async (messageId, version) => {
       const [row] = await db
@@ -67,13 +76,23 @@ export function createAbsencePostStore(db: Database): AbsencePostStore {
     finish: async (messageId, version, hasRows) => {
       await db
         .update(absencePosts)
-        .set({ finishedVersion: version, hasRows })
-        .where(and(eq(absencePosts.messageId, messageId), eq(absencePosts.version, version)));
+        .set({
+          hasRows,
+          finishedVersion: sql`case when ${eq(absencePosts.version, version)} then ${absencePosts.version} else ${absencePosts.finishedVersion} end`,
+        })
+        .where(eq(absencePosts.messageId, messageId));
     },
-    markDeleted: async (messageId, at) => {
+    markDeleted: async (messageId, channelId, at) => {
       const [row] = await db
         .insert(absencePosts)
-        .values({ messageId, version: at, claimedAt: at, finishedVersion: at, deleted: true })
+        .values({
+          messageId,
+          channelId,
+          version: at,
+          claimedAt: at,
+          finishedVersion: at,
+          deleted: true,
+        })
         .onConflictDoUpdate({ target: absencePosts.messageId, set: { deleted: true } })
         .returning({
           hasRows: absencePosts.hasRows,
@@ -92,12 +111,13 @@ export function createAbsencePostStore(db: Database): AbsencePostStore {
         .set({ hasRows: false, replyId: null })
         .where(eq(absencePosts.messageId, messageId));
     },
-    unfinishedDeletes: async () => {
+    unfinishedDeletes: async (channelId) => {
       const rows = await db
         .select({ messageId: absencePosts.messageId })
         .from(absencePosts)
         .where(
           and(
+            eq(absencePosts.channelId, channelId),
             eq(absencePosts.deleted, true),
             or(eq(absencePosts.hasRows, true), sql`${absencePosts.replyId} is not null`),
           ),
@@ -105,12 +125,13 @@ export function createAbsencePostStore(db: Database): AbsencePostStore {
         .orderBy(asc(absencePosts.messageId));
       return rows.map((row) => row.messageId);
     },
-    postsBetween: async (oldestId, newestId) => {
+    postsBetween: async (channelId, oldestId, newestId) => {
       const rows = await db
         .select({ messageId: absencePosts.messageId })
         .from(absencePosts)
         .where(
           and(
+            eq(absencePosts.channelId, channelId),
             eq(absencePosts.deleted, false),
             sql`${absencePosts.messageId}::numeric between ${oldestId}::numeric and ${newestId}::numeric`,
           ),

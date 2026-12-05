@@ -1,6 +1,7 @@
-import type { AbsencePostStore } from "./absence-posts.ts";
+import { type AbsencePostStore, maxAttempts } from "./absence-posts.ts";
 
 interface PostState {
+  readonly channelId: string;
   readonly version: number;
   readonly claimedAt: number;
   readonly attempts: number;
@@ -11,7 +12,8 @@ interface PostState {
 }
 
 const claimLeaseMs = 5 * 60_000;
-const maxAttempts = 3;
+
+const byId = (a: string, b: string): number => (BigInt(a) < BigInt(b) ? -1 : 1);
 
 export function createFakePostStore(): AbsencePostStore {
   const posts = new Map<string, PostState>();
@@ -23,7 +25,7 @@ export function createFakePostStore(): AbsencePostStore {
     }
   };
   return {
-    claim: (messageId, version, now) => {
+    claim: (messageId, channelId, version, now) => {
       const known = posts.get(messageId);
       const newer = known === undefined || known.version < version.getTime();
       const retry =
@@ -33,18 +35,20 @@ export function createFakePostStore(): AbsencePostStore {
         known.claimedAt < now.getTime() - claimLeaseMs &&
         known.attempts < maxAttempts;
       if (known?.deleted === true || (!newer && !retry)) {
-        return Promise.resolve(false);
+        return Promise.resolve(undefined);
       }
+      const attempts = retry ? known.attempts + 1 : 1;
       posts.set(messageId, {
+        channelId: known?.channelId ?? channelId,
         version: version.getTime(),
         claimedAt: now.getTime(),
-        attempts: retry ? known.attempts + 1 : 1,
+        attempts,
         finishedVersion: known?.finishedVersion,
         hasRows: known?.hasRows ?? false,
         deleted: false,
         replyId: known?.replyId,
       });
-      return Promise.resolve(true);
+      return Promise.resolve(attempts);
     },
     isNewest: (messageId, version) => {
       const known = posts.get(messageId);
@@ -53,14 +57,20 @@ export function createFakePostStore(): AbsencePostStore {
       );
     },
     finish: (messageId, version, hasRows) => {
-      if (posts.get(messageId)?.version === version.getTime()) {
-        update(messageId, { finishedVersion: version.getTime(), hasRows });
+      const known = posts.get(messageId);
+      if (known !== undefined) {
+        update(messageId, {
+          hasRows,
+          finishedVersion:
+            known.version === version.getTime() ? known.version : known.finishedVersion,
+        });
       }
       return Promise.resolve();
     },
-    markDeleted: (messageId, at) => {
+    markDeleted: (messageId, channelId, at) => {
       const known = posts.get(messageId);
       posts.set(messageId, {
+        channelId: known?.channelId ?? channelId,
         version: known?.version ?? at.getTime(),
         claimedAt: known?.claimedAt ?? at.getTime(),
         attempts: known?.attempts ?? 1,
@@ -79,24 +89,30 @@ export function createFakePostStore(): AbsencePostStore {
       update(messageId, { hasRows: false, replyId: undefined });
       return Promise.resolve();
     },
-    unfinishedDeletes: () =>
+    unfinishedDeletes: (channelId) =>
       Promise.resolve(
         [...posts]
-          .filter(([, state]) => state.deleted && (state.hasRows || state.replyId !== undefined))
+          .filter(
+            ([, state]) =>
+              state.channelId === channelId &&
+              state.deleted &&
+              (state.hasRows || state.replyId !== undefined),
+          )
           .map(([messageId]) => messageId)
-          .toSorted(),
+          .toSorted(byId),
       ),
-    postsBetween: (oldestId, newestId) =>
+    postsBetween: (channelId, oldestId, newestId) =>
       Promise.resolve(
         [...posts]
           .filter(
             ([messageId, state]) =>
+              state.channelId === channelId &&
               !state.deleted &&
               BigInt(messageId) >= BigInt(oldestId) &&
               BigInt(messageId) <= BigInt(newestId),
           )
           .map(([messageId]) => messageId)
-          .toSorted((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1)),
+          .toSorted(byId),
       ),
     replyOf: (messageId) => Promise.resolve(posts.get(messageId)?.replyId),
     rememberReply: (messageId, replyId) => {

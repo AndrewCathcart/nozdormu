@@ -34,10 +34,12 @@ import {
   createChannelNamer,
   createChannelPublisher,
   createChannelReplier,
+  createMemberNicknameReader,
   createRecentChannelPostReader,
   createRecentPostReader,
   type Feature,
   type Logger,
+  type MemberNicknameReader,
   type RecentChannelPostReader,
   type RecentPostReader,
   type ScheduledJob,
@@ -116,6 +118,7 @@ export interface FeatureDeps {
   readonly absenceChannels: AbsenceChannelStore;
   readonly absencePosts: AbsencePostStore;
   readonly readRecentChannelPosts: RecentChannelPostReader;
+  readonly memberNicknames: MemberNicknameReader;
 }
 
 export function createFeatureDeps(
@@ -157,7 +160,8 @@ export function createFeatureDeps(
     }),
     absenceChannels: createAbsenceChannelStore(db),
     absencePosts: createAbsencePostStore(db),
-    readRecentChannelPosts: createRecentChannelPostReader(rest, config.discord.guildId),
+    readRecentChannelPosts: createRecentChannelPostReader(rest),
+    memberNicknames: createMemberNicknameReader(rest, config.discord.guildId),
   };
 }
 
@@ -228,6 +232,7 @@ export function createFeatures(deps: FeatureDeps): Feature[] {
       posts: deps.absencePosts,
       replies: deps.replies,
       readRecentPosts: deps.readRecentChannelPosts,
+      nicknameOf: deps.memberNicknames,
       now: deps.now,
       logger: deps.logger,
     }),

@@ -317,6 +317,38 @@ describe("createGoogleSheetsApi when Google is busy", () => {
     expect(sheetsCalls(fetch)).toBe(3);
   });
 
+  it("doesn't repeat a batch of changes after a server error, since Google may have made them", async () => {
+    const fetch = fakeGoogle(unavailable);
+    const api = createGoogleSheetsApi({ fetch, key, now: () => now });
+
+    const outcome = api
+      .batchUpdate(spreadsheetId, {
+        requests: [{ appendDimension: { sheetId: 7, dimension: "ROWS", length: 1 } }],
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(await outcome).toEqual(new Error("Google Sheets answered HTTP 503 (UNAVAILABLE)."));
+    expect(sheetsCalls(fetch)).toBe(1);
+  });
+
+  it("repeats a batch of changes Google turned away for its rate limit, which it never made", async () => {
+    const replies = [busy(), json(200, { spreadsheetId, replies: [{}] })];
+    const fetch = fakeGoogle(() => replies.shift() ?? json(200, { spreadsheetId, replies: [{}] }));
+    const api = createGoogleSheetsApi({ fetch, key, now: () => now });
+
+    const update = api.batchUpdate(spreadsheetId, {
+      requests: [{ appendDimension: { sheetId: 7, dimension: "ROWS", length: 1 } }],
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await update;
+
+    expect(sheetsCalls(fetch)).toBe(2);
+  });
+
   it("doesn't try again when Google refuses the request", async () => {
     const fetch = fakeGoogle(() =>
       json(403, { error: { code: 403, message: "No permission", status: "PERMISSION_DENIED" } }),

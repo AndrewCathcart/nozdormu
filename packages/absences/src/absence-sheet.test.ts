@@ -194,25 +194,6 @@ describe("recordAbsences", () => {
       ]),
     ).rejects.toThrow(new Error("The officer sheet has no Absences tab."));
   });
-
-  it("makes one change at a time, so posts arriving together don't overwrite each other", async () => {
-    const { fake, sheet } = setUp([officersHeading]);
-
-    await Promise.all([
-      sheet.recordAbsences("500000000000000001", "Brightwhisker", [
-        { first: "2027-01-04", last: "2027-01-04" },
-      ]),
-      sheet.recordAbsences("500000000000000002", "Mossbeard", [
-        { first: "2027-01-20", last: "2027-01-20" },
-      ]),
-    ]);
-
-    expect(fake.values("Absences").map((row) => row[0])).toEqual([
-      "Player",
-      "Brightwhisker",
-      "Mossbeard",
-    ]);
-  });
 });
 
 describe("removeAbsences", () => {

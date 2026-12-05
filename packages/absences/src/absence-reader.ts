@@ -2,14 +2,14 @@ import type Anthropic from "@anthropic-ai/sdk";
 import type { Logger } from "@nozdormu/core";
 import { z } from "zod";
 import type { DayRange } from "./absence-sheet.ts";
-import { systemPrompt, userPrompt } from "./prompt.ts";
+import { type PostDays, systemPrompt, userPrompt } from "./prompt.ts";
 
 export type AbsenceReading =
   | { readonly kind: "absence"; readonly ranges: readonly DayRange[] }
   | { readonly kind: "not_absence" }
   | { readonly kind: "unclear" };
 
-export type AbsenceReader = (post: string, today: string) => Promise<AbsenceReading>;
+export type AbsenceReader = (post: string, days: PostDays) => Promise<AbsenceReading>;
 
 export interface ClaudeAbsenceReaderDeps {
   readonly client: Pick<Anthropic, "messages">;
@@ -98,14 +98,14 @@ function parseReading(text: string): AbsenceReading {
 }
 
 export function createClaudeAbsenceReader(deps: ClaudeAbsenceReaderDeps): AbsenceReader {
-  return async (post, today) => {
+  return async (post, days) => {
     const message = await deps.client.messages.create(
       {
         model: "claude-haiku-5-5",
         max_tokens: 8000,
         output_config: { effort: "low", format: readingFormat },
         system: systemPrompt,
-        messages: [{ role: "user", content: userPrompt(post, today) }],
+        messages: [{ role: "user", content: userPrompt(post, days) }],
       },
       { timeout: 30_000, maxRetries: 1 },
     );

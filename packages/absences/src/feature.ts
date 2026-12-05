@@ -1,12 +1,14 @@
+import { createHash } from "node:crypto";
 import type {
   ChannelPost,
   ChannelReplier,
   Feature,
   Logger,
+  MemberNicknameReader,
   RecentChannelPostReader,
 } from "@nozdormu/core";
 import type { AbsenceChannelStore } from "./absence-channels.ts";
-import type { AbsencePostStore } from "./absence-posts.ts";
+import { type AbsencePostStore, maxAttempts } from "./absence-posts.ts";
 import type { AbsenceReader, AbsenceReading } from "./absence-reader.ts";
 import type { AbsenceSheet } from "./absence-sheet.ts";
 import {
@@ -25,6 +27,7 @@ export interface AbsenceFeatureDeps {
   readonly posts: AbsencePostStore;
   readonly replies: ChannelReplier;
   readonly readRecentPosts: RecentChannelPostReader;
+  readonly nicknameOf: MemberNicknameReader;
   readonly now: () => Date;
   readonly logger: Pick<Logger, "info" | "error">;
 }
@@ -35,6 +38,7 @@ type Outcome =
   | { readonly outcome: "chat" | "superseded" };
 
 const checkIntervalMs = 2 * 60_000;
+const discordNonceLength = 25;
 
 const ukDate = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Europe/London",
@@ -50,8 +54,24 @@ function ukDay(time: Date): string {
   return `${part("year")}-${part("month")}-${part("day")}`;
 }
 
+function replyNonce(post: ChannelPost, version: Date): string {
+  return createHash("sha256")
+    .update(`${post.id}:${version.toISOString()}`)
+    .digest("base64url")
+    .slice(0, discordNonceLength);
+}
+
+function hasNoText(post: ChannelPost): boolean {
+  return post.content.trim() === "";
+}
+
 function isIgnored(post: ChannelPost): boolean {
-  return post.author.bot || post.fromWebhook || post.system || post.content.trim() === "";
+  return (
+    post.author.bot ||
+    post.fromWebhook ||
+    post.system ||
+    (hasNoText(post) && post.editedAt === null)
+  );
 }
 
 export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
@@ -80,12 +100,17 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
     );
   };
 
-  const showReply = async (post: ChannelPost, content: string): Promise<void> => {
+  const showReply = async (post: ChannelPost, version: Date, content: string): Promise<void> => {
     const earlier = await deps.posts.replyOf(post.id);
     if (earlier !== undefined && (await deps.replies.edit(deps.channelId, earlier, content))) {
       return;
     }
-    const replyId = await deps.replies.reply(deps.channelId, post.id, content);
+    const replyId = await deps.replies.reply(
+      deps.channelId,
+      post.id,
+      content,
+      replyNonce(post, version),
+    );
     if (replyId !== undefined) {
       await deps.posts.rememberReply(post.id, replyId);
     }
@@ -98,6 +123,14 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
       await deps.posts.rememberReply(messageId, null);
     }
   };
+
+  const readPost = (post: ChannelPost): Promise<AbsenceReading> =>
+    hasNoText(post)
+      ? Promise.resolve({ kind: "not_absence" })
+      : deps.read(post.content, {
+          written: ukDay(post.createdAt),
+          ...(post.editedAt === null ? {} : { edited: ukDay(post.editedAt) }),
+        });
 
   const changeSheet = async (post: ChannelPost, reading: AbsenceReading): Promise<Outcome> => {
     if (reading.kind === "absence") {
@@ -126,18 +159,18 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
     return removed > 0 ? { outcome: "removed", reply: removedReply } : { outcome: "chat" };
   };
 
-  const handle = async (post: ChannelPost, version: Date): Promise<void> => {
+  const handle = async (post: ChannelPost, version: Date, attempt: number): Promise<void> => {
     try {
       const result: Outcome = (await deps.posts.isNewest(post.id, version))
         ? await (async () => {
-            const reading = await deps.read(post.content, ukDay(version));
+            const reading = await readPost(post);
             return deps.posts.exclusively(async (): Promise<Outcome> => {
               if (!(await deps.posts.isNewest(post.id, version))) {
                 return { outcome: "superseded" };
               }
               const changed = await changeSheet(post, reading);
               if ("reply" in changed) {
-                await showReply(post, changed.reply);
+                await showReply(post, version, changed.reply);
               } else {
                 await withdrawReply(post.id);
               }
@@ -158,10 +191,13 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
       );
     } catch (error) {
       logFailure(post.id, error);
+      if (attempt < maxAttempts) {
+        return;
+      }
       await deps.posts
         .exclusively(async () => {
           if (await deps.posts.isNewest(post.id, version)) {
-            await showReply(post, failedReply);
+            await showReply(post, version, failedReply);
           }
         })
         .catch((replyError: unknown) => {
@@ -173,21 +209,39 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
     }
   };
 
-  const take = async (post: ChannelPost, startingFrom: Date): Promise<void> => {
+  const take = async (
+    post: ChannelPost,
+    startingFrom: Date,
+    lookUpNickname: boolean,
+  ): Promise<void> => {
     if (post.channelId !== deps.channelId || isIgnored(post)) {
       return;
     }
     const version = post.editedAt ?? post.createdAt;
+    let claimed: { readonly post: ChannelPost; readonly attempt: number } | undefined;
     try {
       const since = await watchedSince(startingFrom);
-      if (post.createdAt < since || !(await deps.posts.claim(post.id, version, deps.now()))) {
-        return;
+      const attempt =
+        post.createdAt < since
+          ? undefined
+          : await deps.posts.claim(post.id, deps.channelId, version, deps.now());
+      if (attempt !== undefined) {
+        claimed = {
+          post: lookUpNickname
+            ? { ...post, nickname: await deps.nicknameOf(post.author.id) }
+            : post,
+          attempt,
+        };
       }
     } catch (error) {
       logFailure(post.id, error);
       return;
     }
-    await inTurn(() => handle(post, version));
+    if (claimed !== undefined) {
+      const { attempt } = claimed;
+      const claimedPost = claimed.post;
+      await inTurn(() => handle(claimedPost, version, attempt));
+    }
   };
 
   const cleanUpDeleted = (messageId: string): Promise<void> =>
@@ -210,7 +264,7 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
 
   const forget = async (messageId: string): Promise<void> => {
     try {
-      const deleted = await deps.posts.markDeleted(messageId, deps.now());
+      const deleted = await deps.posts.markDeleted(messageId, deps.channelId, deps.now());
       if (deleted.hasRows || deleted.replyId !== undefined || deleted.unfinished) {
         await cleanUpDeleted(messageId);
       }
@@ -223,21 +277,21 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
     const recent = await deps.readRecentPosts(deps.channelId);
     await watchedSince(deps.now());
     for (const post of recent) {
-      await take(post, deps.now());
+      await take(post, deps.now(), true);
     }
     const oldest = recent.at(0);
     const newest = recent.at(-1);
     let deletedWhileAway = 0;
     if (oldest !== undefined && newest !== undefined) {
       const stillThere = new Set(recent.map((post) => post.id));
-      for (const messageId of await deps.posts.postsBetween(oldest.id, newest.id)) {
+      for (const messageId of await deps.posts.postsBetween(deps.channelId, oldest.id, newest.id)) {
         if (!stillThere.has(messageId)) {
           deletedWhileAway += 1;
           await forget(messageId);
         }
       }
     }
-    const unfinished = await deps.posts.unfinishedDeletes();
+    const unfinished = await deps.posts.unfinishedDeletes(deps.channelId);
     for (const messageId of unfinished) {
       await cleanUpDeleted(messageId);
     }
@@ -256,7 +310,7 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
     watchers: [
       {
         channelId: deps.channelId,
-        seen: (post) => take(post, post.editedAt === null ? post.createdAt : deps.now()),
+        seen: (post) => take(post, post.editedAt === null ? post.createdAt : deps.now(), false),
         deleted: (deleted) =>
           deleted.channelId === deps.channelId ? forget(deleted.id) : Promise.resolve(),
       },

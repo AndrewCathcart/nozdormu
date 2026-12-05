@@ -165,11 +165,13 @@ const apiChannelPost = z.object({
 });
 const apiMember = z.object({ nick: z.string().nullable().optional() });
 
-export function createRecentChannelPostReader(
+export type MemberNicknameReader = (userId: string) => Promise<string | null>;
+
+export function createMemberNicknameReader(
   rest: Pick<REST, "get">,
   guildId: string,
-): RecentChannelPostReader {
-  const nicknameOf = async (userId: string): Promise<string | null> => {
+): MemberNicknameReader {
+  return async (userId) => {
     try {
       return apiMember.parse(await rest.get(Routes.guildMember(guildId, userId))).nick ?? null;
     } catch (error) {
@@ -179,20 +181,15 @@ export function createRecentChannelPostReader(
       throw error;
     }
   };
+}
+
+export function createRecentChannelPostReader(rest: Pick<REST, "get">): RecentChannelPostReader {
   return async (channelId) => {
     const posts = z.array(apiChannelPost).parse(
       await rest.get(Routes.channelMessages(channelId), {
         query: new URLSearchParams({ limit: String(channelPostLimit) }),
       }),
     );
-    const isPerson = (post: z.infer<typeof apiChannelPost>): boolean =>
-      post.author.bot !== true && post.webhook_id === undefined && userMessageTypes.has(post.type);
-    const nicknames = new Map<string, string | null>();
-    for (const post of posts.filter(isPerson)) {
-      if (!nicknames.has(post.author.id)) {
-        nicknames.set(post.author.id, await nicknameOf(post.author.id));
-      }
-    }
     return posts
       .map((post): ChannelPost => ({
         id: post.id,
@@ -206,7 +203,7 @@ export function createRecentChannelPostReader(
           globalName: post.author.global_name ?? null,
           bot: post.author.bot ?? false,
         },
-        nickname: nicknames.get(post.author.id) ?? null,
+        nickname: null,
         fromWebhook: post.webhook_id !== undefined,
         system: !userMessageTypes.has(post.type),
       }))
@@ -285,6 +282,7 @@ export interface ChannelReplier {
     channelId: string,
     postId: string,
     content: string,
+    nonce: string,
   ) => Promise<string | undefined>;
   readonly edit: (channelId: string, replyId: string, content: string) => Promise<boolean>;
   readonly remove: (channelId: string, replyId: string) => Promise<void>;
@@ -330,7 +328,7 @@ export function createChannelReplier(
     return sent;
   };
   return {
-    reply: async (channelId, postId, content) => {
+    reply: async (channelId, postId, content, nonce) => {
       try {
         const posted = await paced(() =>
           rest.post(Routes.channelMessages(channelId), {
@@ -338,6 +336,8 @@ export function createChannelReplier(
               content,
               message_reference: { message_id: postId, fail_if_not_exists: true },
               allowed_mentions: noPings,
+              nonce,
+              enforce_nonce: true,
             } satisfies RESTPostAPIChannelMessageJSONBody,
           }),
         );

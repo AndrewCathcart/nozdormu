@@ -5,6 +5,7 @@ import {
   createChannelNamer,
   createChannelPublisher,
   createChannelReplier,
+  createMemberNicknameReader,
   createRecentChannelPostReader,
   createRecentPostReader,
 } from "./discord.ts";
@@ -193,10 +194,15 @@ describe("createChannelReplier", () => {
     vi.useRealTimers();
   });
 
-  it("replies to a post without pinging anyone, and gives back the reply's ID", async () => {
+  it("replies to a post without pinging anyone, so Discord drops a repeat of the nonce, and gives back the reply's ID", async () => {
     const rest = createFakeReplyRest();
 
-    const id = await createChannelReplier(rest).reply(channelId, postId, "Got it.");
+    const id = await createChannelReplier(rest).reply(
+      channelId,
+      postId,
+      "Got it.",
+      "made-up-nonce",
+    );
 
     expect(id).toBe(replyId);
     expect(rest.post).toHaveBeenCalledExactlyOnceWith(Routes.channelMessages(channelId), {
@@ -204,6 +210,8 @@ describe("createChannelReplier", () => {
         content: "Got it.",
         message_reference: { message_id: postId, fail_if_not_exists: true },
         allowed_mentions: { parse: [], replied_user: false },
+        nonce: "made-up-nonce",
+        enforce_nonce: true,
       },
     });
   });
@@ -229,7 +237,9 @@ describe("createChannelReplier", () => {
       ),
     );
 
-    expect(await createChannelReplier(rest).reply(channelId, postId, "Got it.")).toBeUndefined();
+    expect(
+      await createChannelReplier(rest).reply(channelId, postId, "Got it.", "made-up-nonce"),
+    ).toBeUndefined();
   });
 
   it("still fails on other problems with a reply", async () => {
@@ -248,9 +258,9 @@ describe("createChannelReplier", () => {
     );
     rest.post.mockRejectedValueOnce(tooLong);
 
-    await expect(createChannelReplier(rest).reply(channelId, postId, "Got it.")).rejects.toBe(
-      tooLong,
-    );
+    await expect(
+      createChannelReplier(rest).reply(channelId, postId, "Got it.", "made-up-nonce"),
+    ).rejects.toBe(tooLong);
   });
 
   it("edits a reply, still pinging nobody", async () => {
@@ -288,7 +298,7 @@ describe("createChannelReplier", () => {
     const rest = createFakeReplyRest();
     const replier = createChannelReplier(rest);
 
-    await replier.reply(channelId, postId, "First");
+    await replier.reply(channelId, postId, "First", "made-up-nonce");
     const edit = replier.edit(channelId, replyId, "Second");
     await vi.advanceTimersByTimeAsync(1_499);
     expect(rest.patch).not.toHaveBeenCalled();
@@ -312,49 +322,25 @@ function apiPost(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function createFakeReadingRest(posts: readonly unknown[]) {
+  return {
+    get: vi.fn<REST["get"]>(() => Promise.resolve(posts)),
+  } satisfies Pick<REST, "get">;
+}
+
 describe("createRecentChannelPostReader", () => {
-  const guildId = "200000000000000002";
-
-  function createFakeReadingRest(posts: readonly unknown[], members: Record<string, unknown>) {
-    return {
-      get: vi.fn<REST["get"]>((route) => {
-        if (route === Routes.channelMessages(channelId)) {
-          return Promise.resolve(posts);
-        }
-        const member = Object.entries(members).find(
-          ([userId]) => route === Routes.guildMember(guildId, userId),
-        );
-        return member === undefined
-          ? Promise.reject(
-              new DiscordAPIError(
-                { code: 10007, message: "Unknown Member" },
-                10007,
-                404,
-                "GET",
-                route,
-                { body: undefined },
-              ),
-            )
-          : Promise.resolve(member[1]);
+  it("reads the channel's last 100 posts, oldest first, without looking anyone up", async () => {
+    const rest = createFakeReadingRest([
+      apiPost({
+        id: "500000000000000002",
+        content: "away 20 Jan",
+        timestamp: "2026-12-05T12:05:00.000000+00:00",
+        edited_timestamp: "2026-12-05T12:06:00.000000+00:00",
       }),
-    } satisfies Pick<REST, "get">;
-  }
+      apiPost(),
+    ]);
 
-  it("reads the channel's last 100 posts, oldest first, with each author's server nickname", async () => {
-    const rest = createFakeReadingRest(
-      [
-        apiPost({
-          id: "500000000000000002",
-          content: "away 20 Jan",
-          timestamp: "2026-12-05T12:05:00.000000+00:00",
-          edited_timestamp: "2026-12-05T12:06:00.000000+00:00",
-        }),
-        apiPost(),
-      ],
-      { "600000000000000001": { nick: "Brightwhisker" } },
-    );
-
-    const posts = await createRecentChannelPostReader(rest, guildId)(channelId);
+    const posts = await createRecentChannelPostReader(rest)(channelId);
 
     expect(posts).toEqual([
       {
@@ -369,7 +355,7 @@ describe("createRecentChannelPostReader", () => {
           globalName: "Bright",
           bot: false,
         },
-        nickname: "Brightwhisker",
+        nickname: null,
         fromWebhook: false,
         system: false,
       },
@@ -385,44 +371,27 @@ describe("createRecentChannelPostReader", () => {
           globalName: "Bright",
           bot: false,
         },
-        nickname: "Brightwhisker",
+        nickname: null,
         fromWebhook: false,
         system: false,
       },
     ]);
     expect(rest.get.mock.calls).toEqual([
       [Routes.channelMessages(channelId), { query: new URLSearchParams({ limit: "100" }) }],
-      [Routes.guildMember(guildId, "600000000000000001")],
     ]);
   });
 
-  it("gives no nickname for an author who has left the server", async () => {
-    const rest = createFakeReadingRest([apiPost()], {});
+  it("marks posts by bots, webhooks and Discord itself", async () => {
+    const rest = createFakeReadingRest([
+      apiPost({ id: "500000000000000003", type: 6 }),
+      apiPost({ id: "500000000000000004", webhook_id: "800000000000000001" }),
+      apiPost({
+        id: "500000000000000005",
+        author: { id: "700000000000000001", username: "made_up_bot", global_name: null, bot: true },
+      }),
+    ]);
 
-    const [post] = await createRecentChannelPostReader(rest, guildId)(channelId);
-
-    expect(post?.nickname).toBeNull();
-  });
-
-  it("marks posts by bots, webhooks and Discord itself, without looking up their members", async () => {
-    const rest = createFakeReadingRest(
-      [
-        apiPost({ id: "500000000000000003", type: 6 }),
-        apiPost({ id: "500000000000000004", webhook_id: "800000000000000001" }),
-        apiPost({
-          id: "500000000000000005",
-          author: {
-            id: "700000000000000001",
-            username: "made_up_bot",
-            global_name: null,
-            bot: true,
-          },
-        }),
-      ],
-      {},
-    );
-
-    const posts = await createRecentChannelPostReader(rest, guildId)(channelId);
+    const posts = await createRecentChannelPostReader(rest)(channelId);
 
     expect(
       posts.map(({ id, system, fromWebhook, author }) => [id, system, fromWebhook, author.bot]),
@@ -431,6 +400,47 @@ describe("createRecentChannelPostReader", () => {
       ["500000000000000004", false, true, false],
       ["500000000000000005", false, false, true],
     ]);
-    expect(rest.get).toHaveBeenCalledTimes(1);
+  });
+});
+
+function createFakeMemberRest(reply: () => Promise<unknown>) {
+  return { get: vi.fn<REST["get"]>(reply) } satisfies Pick<REST, "get">;
+}
+
+describe("createMemberNicknameReader", () => {
+  const guildId = "200000000000000002";
+
+  it("gives a member's server nickname", async () => {
+    const rest = createFakeMemberRest(() => Promise.resolve({ nick: "Brightwhisker" }));
+
+    const nickname = await createMemberNicknameReader(rest, guildId)("600000000000000001");
+
+    expect(nickname).toBe("Brightwhisker");
+    expect(rest.get).toHaveBeenCalledExactlyOnceWith(
+      Routes.guildMember(guildId, "600000000000000001"),
+    );
+  });
+
+  it("gives no nickname for a member who hasn't set one", async () => {
+    const rest = createFakeMemberRest(() => Promise.resolve({ nick: null }));
+
+    expect(await createMemberNicknameReader(rest, guildId)("600000000000000001")).toBeNull();
+  });
+
+  it("gives no nickname for someone who has left the server", async () => {
+    const rest = createFakeMemberRest(() =>
+      Promise.reject(
+        new DiscordAPIError(
+          { code: 10007, message: "Unknown Member" },
+          10007,
+          404,
+          "GET",
+          Routes.guildMember(guildId, "600000000000000001"),
+          { body: undefined },
+        ),
+      ),
+    );
+
+    expect(await createMemberNicknameReader(rest, guildId)("600000000000000001")).toBeNull();
   });
 });

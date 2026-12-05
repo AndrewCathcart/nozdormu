@@ -45,12 +45,12 @@ const absence = (ranges: readonly { first: string; last: string }[]) =>
 const listOfDays = "January\n4th, 5th, 6th\n9th - 14th\n20th";
 
 describe("createClaudeAbsenceReader", () => {
-  it("asks Haiku for a structured reading of the post, giving today's date and weekday", async () => {
+  it("asks Haiku for a structured reading of the post, giving the day it was written", async () => {
     const { fetch, read } = createReader({
       text: absence([{ first: "2027-01-04", last: "2027-01-04" }]),
     });
 
-    await read(listOfDays, "2026-12-05");
+    await read(listOfDays, { written: "2026-12-05" });
 
     expect(requestBody(fetch)).toMatchObject({
       model: "claude-haiku-5-5",
@@ -83,7 +83,28 @@ describe("createClaudeAbsenceReader", () => {
         {
           role: "user",
           content:
-            "Today is Saturday 5 December 2026.\n\n<post>\nJanuary\n4th, 5th, 6th\n9th - 14th\n20th\n</post>",
+            "This post was written on Saturday 5 December 2026.\n\n<post>\nJanuary\n4th, 5th, 6th\n9th - 14th\n20th\n</post>",
+        },
+      ],
+    });
+  });
+
+  it("tells Haiku the day an edited post was last edited", async () => {
+    const { fetch, read } = createReader({
+      text: absence([{ first: "2026-12-11", last: "2026-12-11" }]),
+    });
+
+    await read("away next Wednesday\nedit: actually away tomorrow", {
+      written: "2026-12-07",
+      edited: "2026-12-10",
+    });
+
+    expect(requestBody(fetch)).toMatchObject({
+      messages: [
+        {
+          role: "user",
+          content:
+            "This post was written on Monday 7 December 2026. It was last edited on Thursday 10 December 2026.\n\n<post>\naway next Wednesday\nedit: actually away tomorrow\n</post>",
         },
       ],
     });
@@ -97,7 +118,7 @@ describe("createClaudeAbsenceReader", () => {
       ]),
     });
 
-    expect(await read(listOfDays, "2026-12-05")).toEqual({
+    expect(await read(listOfDays, { written: "2026-12-05" })).toEqual({
       kind: "absence",
       ranges: [
         { first: "2027-01-09", last: "2027-01-14" },
@@ -116,7 +137,7 @@ describe("createClaudeAbsenceReader", () => {
       ]),
     });
 
-    expect(await read(listOfDays, "2026-12-05")).toEqual({
+    expect(await read(listOfDays, { written: "2026-12-05" })).toEqual({
       kind: "absence",
       ranges: [
         { first: "2027-01-04", last: "2027-01-06" },
@@ -134,7 +155,7 @@ describe("createClaudeAbsenceReader", () => {
       ]),
     });
 
-    expect(await read("made-up post", "2026-12-05")).toEqual({
+    expect(await read("made-up post", { written: "2026-12-05" })).toEqual({
       kind: "absence",
       ranges: [
         { first: "2027-01-20", last: "2027-01-20" },
@@ -146,13 +167,15 @@ describe("createClaudeAbsenceReader", () => {
   it("reads chat as not an absence", async () => {
     const { read } = createReader({ text: JSON.stringify({ kind: "not_absence", ranges: [] }) });
 
-    expect(await read("anyone got a spare flask?", "2026-12-05")).toEqual({ kind: "not_absence" });
+    expect(await read("anyone got a spare flask?", { written: "2026-12-05" })).toEqual({
+      kind: "not_absence",
+    });
   });
 
   it("reads a post with dates Haiku couldn't pin down as unclear", async () => {
     const { read } = createReader({ text: JSON.stringify({ kind: "unclear", ranges: [] }) });
 
-    expect(await read("might be away a few days next month", "2026-12-05")).toEqual({
+    expect(await read("might be away a few days next month", { written: "2026-12-05" })).toEqual({
       kind: "unclear",
     });
   });
@@ -160,13 +183,13 @@ describe("createClaudeAbsenceReader", () => {
   it("treats an absence without any days as unclear", async () => {
     const { read } = createReader({ text: absence([]) });
 
-    expect(await read("away for a bit", "2026-12-05")).toEqual({ kind: "unclear" });
+    expect(await read("away for a bit", { written: "2026-12-05" })).toEqual({ kind: "unclear" });
   });
 
   it("fails, without quoting the reply, when it isn't the reading asked for", async () => {
     const { read } = createReader({ text: "Brightwhisker is away on the 4th" });
 
-    await expect(read(listOfDays, "2026-12-05")).rejects.toThrow(
+    await expect(read(listOfDays, { written: "2026-12-05" })).rejects.toThrow(
       new Error("Haiku's reading of the post wasn't valid."),
     );
   });
@@ -174,7 +197,7 @@ describe("createClaudeAbsenceReader", () => {
   it("fails when a day Haiku gives isn't a real date", async () => {
     const { read } = createReader({ text: absence([{ first: "2027-02-29", last: "2027-02-29" }]) });
 
-    await expect(read(listOfDays, "2026-12-05")).rejects.toThrow(
+    await expect(read(listOfDays, { written: "2026-12-05" })).rejects.toThrow(
       new Error("Haiku's reading of the post wasn't valid."),
     );
   });
@@ -182,7 +205,7 @@ describe("createClaudeAbsenceReader", () => {
   it("fails when a range Haiku gives ends before it starts", async () => {
     const { read } = createReader({ text: absence([{ first: "2027-01-06", last: "2027-01-04" }]) });
 
-    await expect(read(listOfDays, "2026-12-05")).rejects.toThrow(
+    await expect(read(listOfDays, { written: "2026-12-05" })).rejects.toThrow(
       new Error("Haiku's reading of the post wasn't valid."),
     );
   });
@@ -190,7 +213,7 @@ describe("createClaudeAbsenceReader", () => {
   it("fails when Haiku declines to read the post", async () => {
     const { read } = createReader({ text: "", stopReason: "refusal" });
 
-    await expect(read(listOfDays, "2026-12-05")).rejects.toThrow(
+    await expect(read(listOfDays, { written: "2026-12-05" })).rejects.toThrow(
       new Error("Haiku declined to read the post."),
     );
   });
@@ -200,7 +223,7 @@ describe("createClaudeAbsenceReader", () => {
       text: JSON.stringify({ kind: "not_absence", ranges: [] }),
     });
 
-    await read("anyone got a spare flask?", "2026-12-05");
+    await read("anyone got a spare flask?", { written: "2026-12-05" });
 
     expect(logger.info).toHaveBeenCalledWith(
       {
