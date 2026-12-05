@@ -48,10 +48,11 @@ const readingFormat = {
 const isoDatePattern = /^\d{4}-\d{2}-\d{2}$/;
 
 function isRealDate(value: string): boolean {
-  return (
-    isoDatePattern.test(value) &&
-    new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value
-  );
+  if (!isoDatePattern.test(value)) {
+    return false;
+  }
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 const reading = z.object({
@@ -99,6 +100,9 @@ function parseReading(text: string): AbsenceReading {
   }
   if (kind === "unclear") {
     return { kind, problem: problem === "none" ? "no_days" : problem };
+  }
+  if (problem !== "none") {
+    return { kind: "unclear", problem };
   }
   if (ranges.length === 0) {
     return { kind: "unclear", problem: "no_days" };

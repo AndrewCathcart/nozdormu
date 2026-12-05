@@ -293,7 +293,7 @@ describe("a new post in the absences channel", () => {
       readings: [{ kind: "unclear", problem: "backwards_range" }],
     });
 
-    await watcher.seen(post({ content: "away 20th to 15th jan" }));
+    await watcher.seen(post({ content: "away 20 Jan to 15 Jan" }));
 
     expect(replies.visible()).toEqual(
       replyOn(

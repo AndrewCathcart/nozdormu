@@ -202,7 +202,7 @@ describe("createClaudeAbsenceReader", () => {
   it("reads a post whose range ends before it starts as unclear, with a backwards range", async () => {
     const { read } = createReader({ text: unclear("backwards_range") });
 
-    expect(await read("away 20th to 15th jan", { written: "2026-12-05" })).toEqual({
+    expect(await read("away 20 Jan to 15 Jan", { written: "2026-12-05" })).toEqual({
       kind: "unclear",
       problem: "backwards_range",
     });
@@ -231,6 +231,39 @@ describe("createClaudeAbsenceReader", () => {
     expect(await read("away 29th feb", { written: "2026-12-05" })).toEqual({
       kind: "unclear",
       problem: "impossible_dates",
+    });
+  });
+
+  it("treats an absence on a day past the end of any month as unclear, with dates that don't exist", async () => {
+    const { read } = createReader({ text: absence([{ first: "2026-12-32", last: "2026-12-35" }]) });
+
+    expect(await read("away 32nd to 35th december", { written: "2026-12-05" })).toEqual({
+      kind: "unclear",
+      problem: "impossible_dates",
+    });
+  });
+
+  it("treats an absence Haiku flags with a problem as unclear, so no day is dropped silently", async () => {
+    const { read } = createReader({
+      text: JSON.stringify({
+        kind: "absence",
+        ranges: [{ first: "2027-01-04", last: "2027-01-06" }],
+        problem: "impossible_dates",
+      }),
+    });
+
+    expect(await read("away 4-6 jan and 30 feb", { written: "2026-12-05" })).toEqual({
+      kind: "unclear",
+      problem: "impossible_dates",
+    });
+  });
+
+  it("reads an unclear post Haiku gives no reason for as having no days", async () => {
+    const { read } = createReader({ text: unclear("none") });
+
+    expect(await read("away for a bit", { written: "2026-12-05" })).toEqual({
+      kind: "unclear",
+      problem: "no_days",
     });
   });
 
