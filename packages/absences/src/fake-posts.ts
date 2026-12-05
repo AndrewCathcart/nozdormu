@@ -86,7 +86,12 @@ export function createFakePostStore(): AbsencePostStore {
       });
     },
     finishDelete: (messageId) => {
-      update(messageId, { hasRows: false, replyId: undefined });
+      const known = posts.get(messageId);
+      update(messageId, {
+        hasRows: false,
+        replyId: undefined,
+        finishedVersion: known?.version,
+      });
       return Promise.resolve();
     },
     unfinishedDeletes: (channelId) =>
@@ -96,7 +101,9 @@ export function createFakePostStore(): AbsencePostStore {
             ([, state]) =>
               state.channelId === channelId &&
               state.deleted &&
-              (state.hasRows || state.replyId !== undefined),
+              (state.hasRows ||
+                state.replyId !== undefined ||
+                state.finishedVersion !== state.version),
           )
           .map(([messageId]) => messageId)
           .toSorted(byId),

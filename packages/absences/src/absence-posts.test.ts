@@ -162,6 +162,20 @@ describe.each(stores)("%s", (_, createStore) => {
       ).toBeUndefined();
     });
 
+    it("lists a deleted post whose last version never finished, since it may have rows, until the delete is finished", async () => {
+      const store = createStore();
+      await store.claim("500000000000000221", channel, posted, atMinutes(0));
+      await store.markDeleted("500000000000000221", channel, atMinutes(1));
+      const listed = await store.unfinishedDeletes(channel);
+
+      await store.finishDelete("500000000000000221");
+
+      expect([
+        listed.includes("500000000000000221"),
+        (await store.unfinishedDeletes(channel)).includes("500000000000000221"),
+      ]).toEqual([true, false]);
+    });
+
     it("lists deleted posts in the channel whose rows or reply are still there, until the delete is finished", async () => {
       const store = createStore();
       const ids = [

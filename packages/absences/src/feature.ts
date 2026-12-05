@@ -61,17 +61,8 @@ function replyNonce(post: ChannelPost, version: Date): string {
     .slice(0, discordNonceLength);
 }
 
-function hasNoText(post: ChannelPost): boolean {
-  return post.content.trim() === "";
-}
-
 function isIgnored(post: ChannelPost): boolean {
-  return (
-    post.author.bot ||
-    post.fromWebhook ||
-    post.system ||
-    (hasNoText(post) && post.editedAt === null)
-  );
+  return post.author.bot || post.fromWebhook || post.system || post.content.trim() === "";
 }
 
 export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
@@ -125,12 +116,10 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
   };
 
   const readPost = (post: ChannelPost): Promise<AbsenceReading> =>
-    hasNoText(post)
-      ? Promise.resolve({ kind: "not_absence" })
-      : deps.read(post.content, {
-          written: ukDay(post.createdAt),
-          ...(post.editedAt === null ? {} : { edited: ukDay(post.editedAt) }),
-        });
+    deps.read(post.content, {
+      written: ukDay(post.createdAt),
+      ...(post.editedAt === null ? {} : { edited: ukDay(post.editedAt) }),
+    });
 
   const changeSheet = async (post: ChannelPost, reading: AbsenceReading): Promise<Outcome> => {
     if (reading.kind === "absence") {
@@ -159,10 +148,19 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
     return removed > 0 ? { outcome: "removed", reply: removedReply } : { outcome: "chat" };
   };
 
-  const handle = async (post: ChannelPost, version: Date, attempt: number): Promise<void> => {
+  const handle = async (
+    seenPost: ChannelPost,
+    version: Date,
+    attempt: number,
+    lookUpNickname: boolean,
+  ): Promise<void> => {
+    let post = seenPost;
     try {
       const result: Outcome = (await deps.posts.isNewest(post.id, version))
         ? await (async () => {
+            if (lookUpNickname) {
+              post = { ...post, nickname: await deps.nicknameOf(post.author.id) };
+            }
             const reading = await readPost(post);
             return deps.posts.exclusively(async (): Promise<Outcome> => {
               if (!(await deps.posts.isNewest(post.id, version))) {
@@ -218,29 +216,20 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
       return;
     }
     const version = post.editedAt ?? post.createdAt;
-    let claimed: { readonly post: ChannelPost; readonly attempt: number } | undefined;
+    let attempt: number | undefined;
     try {
       const since = await watchedSince(startingFrom);
-      const attempt =
+      attempt =
         post.createdAt < since
           ? undefined
           : await deps.posts.claim(post.id, deps.channelId, version, deps.now());
-      if (attempt !== undefined) {
-        claimed = {
-          post: lookUpNickname
-            ? { ...post, nickname: await deps.nicknameOf(post.author.id) }
-            : post,
-          attempt,
-        };
-      }
     } catch (error) {
       logFailure(post.id, error);
       return;
     }
-    if (claimed !== undefined) {
-      const { attempt } = claimed;
-      const claimedPost = claimed.post;
-      await inTurn(() => handle(claimedPost, version, attempt));
+    if (attempt !== undefined) {
+      const claimedAttempt = attempt;
+      await inTurn(() => handle(post, version, claimedAttempt, lookUpNickname));
     }
   };
 

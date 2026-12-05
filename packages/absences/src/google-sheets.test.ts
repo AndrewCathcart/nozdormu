@@ -335,6 +335,28 @@ describe("createGoogleSheetsApi when Google is busy", () => {
     expect(sheetsCalls(fetch)).toBe(1);
   });
 
+  it("doesn't repeat a batch of changes after a network error or timeout, since Google may have made them", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>((input) =>
+      urlOf(input) === "https://oauth2.googleapis.com/token"
+        ? Promise.resolve(json(200, tokenGranted))
+        : Promise.reject(new DOMException("The operation timed out.", "TimeoutError")),
+    );
+    const api = createGoogleSheetsApi({ fetch, key, now: () => now });
+
+    const outcome = api
+      .batchUpdate(spreadsheetId, {
+        requests: [{ appendDimension: { sheetId: 7, dimension: "ROWS", length: 1 } }],
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(await outcome).toEqual(new DOMException("The operation timed out.", "TimeoutError"));
+    expect(sheetsCalls(fetch)).toBe(1);
+  });
+
   it("repeats a batch of changes Google turned away for its rate limit, which it never made", async () => {
     const replies = [busy(), json(200, { spreadsheetId, replies: [{}] })];
     const fetch = fakeGoogle(() => replies.shift() ?? json(200, { spreadsheetId, replies: [{}] }));

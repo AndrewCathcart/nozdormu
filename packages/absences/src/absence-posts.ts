@@ -108,7 +108,7 @@ export function createAbsencePostStore(db: Database): AbsencePostStore {
     finishDelete: async (messageId) => {
       await db
         .update(absencePosts)
-        .set({ hasRows: false, replyId: null })
+        .set({ hasRows: false, replyId: null, finishedVersion: sql`${absencePosts.version}` })
         .where(eq(absencePosts.messageId, messageId));
     },
     unfinishedDeletes: async (channelId) => {
@@ -119,7 +119,11 @@ export function createAbsencePostStore(db: Database): AbsencePostStore {
           and(
             eq(absencePosts.channelId, channelId),
             eq(absencePosts.deleted, true),
-            or(eq(absencePosts.hasRows, true), sql`${absencePosts.replyId} is not null`),
+            or(
+              eq(absencePosts.hasRows, true),
+              sql`${absencePosts.replyId} is not null`,
+              sql`${absencePosts.finishedVersion} is distinct from ${absencePosts.version}`,
+            ),
           ),
         )
         .orderBy(asc(absencePosts.messageId));

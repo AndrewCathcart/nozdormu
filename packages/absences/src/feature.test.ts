@@ -638,6 +638,24 @@ describe("an update that doesn't change the post, such as a pin or a link previe
   });
 });
 
+describe("two different posts arriving at once", () => {
+  it("are both recorded", async () => {
+    const { fake, watcher } = setUp();
+
+    await Promise.all([
+      watcher.seen(post()),
+      watcher.seen(post({ id: "500000000000000002", createdAt: new Date("2026-12-05T12:00:01Z") })),
+    ]);
+
+    expect(fake.values("Absences").map((row) => row[5])).toEqual([
+      "Message ID",
+      undefined,
+      "500000000000000001",
+      "500000000000000002",
+    ]);
+  });
+});
+
 describe("two copies of the bot running at once, as during a deploy", () => {
   it("handle each version of a post once between them", async () => {
     const { read, replies, watcher, startCopy } = setUp();
@@ -688,17 +706,21 @@ describe("a post whose handling failed", () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
-  it("is tried three times in all, after which the author is told the bot is having trouble", async () => {
+  it("is tried three times in all, and only after the third is the author told the bot is having trouble", async () => {
     const { read, replies, watcher, check, later } = setUp({
       readings: [new Error("Overloaded")],
     });
     await watcher.seen(post());
 
-    for (const _ of [1, 2, 3]) {
-      later(6);
-      await check([post()]);
-    }
+    later(6);
+    await check([post()]);
+    const repliesAfterTwoTries = replies.sent();
+    later(6);
+    await check([post()]);
+    later(6);
+    await check([post()]);
 
+    expect(repliesAfterTwoTries).toBe(0);
     expect(read).toHaveBeenCalledTimes(3);
     expect(replies.visible()).toEqual(
       replyOn(
@@ -707,30 +729,75 @@ describe("a post whose handling failed", () => {
       ),
     );
   });
+
+  it("counts a failed nickname lookup as a failed try, so the third one still tells the author", async () => {
+    const { replies, nicknameOf, check, later } = setUp({
+      watchedSince: new Date("2026-12-01T00:00:00Z"),
+    });
+    nicknameOf.mockRejectedValue(new Error("Discord answered 503"));
+
+    for (const _ of [1, 2, 3]) {
+      await check([post({ nickname: null })]);
+      later(6);
+    }
+
+    expect(replies.visible()).toEqual(
+      replyOn(
+        "500000000000000001",
+        "I'm having trouble recording absences right now, so I couldn't record this. If it's an absence, please tell an officer.",
+      ),
+    );
+  });
+
+  it("whose rows Google wrote while reporting an error are still removed when the post is deleted", async () => {
+    let recordFails = true;
+    let removeFails = true;
+    const { fake, watcher, check } = setUp({
+      sheet: (sheet) => ({
+        ...sheet,
+        recordAbsences: async (messageId, player, ranges) => {
+          await sheet.recordAbsences(messageId, player, ranges);
+          if (recordFails) {
+            recordFails = false;
+            throw new Error("Google Sheets answered HTTP 503 (UNAVAILABLE).");
+          }
+        },
+        removeAbsences: (messageId) => {
+          if (removeFails) {
+            removeFails = false;
+            return Promise.reject(new Error("Google Sheets answered HTTP 503 (UNAVAILABLE)."));
+          }
+          return sheet.removeAbsences(messageId);
+        },
+      }),
+    });
+    await watcher.seen(post());
+    await watcher.deleted({ id: "500000000000000001", channelId: absencesChannelId });
+
+    await check([]);
+
+    expect(fake.values("Absences").map((row) => row[0])).toEqual(["Player", "Emberfall"]);
+  });
 });
 
-describe("an edit that removes all the post's text, leaving a picture", () => {
-  it("takes back the absence without asking Haiku", async () => {
-    const { fake, read, replies, watcher } = setUp({
-      watchedSince: new Date("2026-12-05T11:00:00Z"),
-    });
+describe("a post with no text, such as a picture on its own", () => {
+  it("is ignored even after an edit, since Discord also gives no text when the bot can't read message content", async () => {
+    const { fake, read, watcher } = setUp({ watchedSince: new Date("2026-12-05T11:00:00Z") });
     await watcher.seen(post());
 
     await watcher.seen(edit({ content: "" }));
 
     expect(read).toHaveBeenCalledTimes(1);
-    expect(fake.values("Absences").map((row) => row[0])).toEqual(["Player", "Emberfall"]);
-    expect(replies.visible()).toEqual(
-      replyOn(
-        "500000000000000001",
-        "Got it: this post no longer says you'll be away, so I've removed it.",
-      ),
-    );
+    expect(fake.values("Absences").map((row) => row[0])).toEqual([
+      "Player",
+      "Emberfall",
+      "Brightwhisker",
+    ]);
   });
 });
 
 describe("the bot's replies to one version of a post", () => {
-  it("carry the same nonce on every try, so Discord drops a repeat", async () => {
+  it("carry the same nonce on every try", async () => {
     const { replies, watcher, check, later } = setUp({
       watchedSince: new Date("2026-12-05T11:00:00Z"),
     });
@@ -790,7 +857,7 @@ describe("the check every few minutes", () => {
   });
 
   it("looks up an author's server nickname only for a post it's about to handle", async () => {
-    const { fake, nicknameOf, watcher, check } = setUp({
+    const { nicknameOf, watcher, check } = setUp({
       watchedSince: new Date("2026-12-01T00:00:00Z"),
     });
     await watcher.seen(post());
@@ -805,12 +872,14 @@ describe("the check every few minutes", () => {
     ]);
 
     expect(nicknameOf.mock.calls).toEqual([["600000000000000001"]]);
-    expect(fake.values("Absences").map((row) => row[5])).toEqual([
-      "Message ID",
-      undefined,
-      "500000000000000001",
-      "500000000000000002",
-    ]);
+  });
+
+  it("matches the author to the roster by the server nickname it looked up", async () => {
+    const { fake, check } = setUp({ watchedSince: new Date("2026-12-01T00:00:00Z") });
+
+    await check([post({ nickname: null })]);
+
+    expect(fake.values("Absences")[2]?.[0]).toBe("Brightwhisker");
   });
 
   it("handles an edit made while the bot was offline", async () => {
