@@ -140,7 +140,7 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
     }
     const removed = await deps.sheet.removeAbsences(post.id);
     if (reading.kind === "unclear") {
-      return { outcome: "unclear", reply: unclearReply };
+      return { outcome: "unclear", reply: unclearReply(reading.problem) };
     }
     if (reading.kind === "absence") {
       return { outcome: "not_on_roster", reply: notOnRosterReply };

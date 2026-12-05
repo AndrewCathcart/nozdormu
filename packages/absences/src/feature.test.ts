@@ -257,7 +257,9 @@ describe("a new post in the absences channel", () => {
   });
 
   it("asks the author to say which days when they're unclear, and records nothing", async () => {
-    const { fake, replies, watcher } = setUp({ readings: [{ kind: "unclear" }] });
+    const { fake, replies, watcher } = setUp({
+      readings: [{ kind: "unclear", problem: "no_days" }],
+    });
 
     await watcher.seen(post({ content: "might be away a few days next month" }));
 
@@ -266,6 +268,37 @@ describe("a new post in the absences channel", () => {
       replyOn(
         "500000000000000001",
         "I couldn't tell which days you'll be away, so I haven't recorded anything. Could you edit your post to give the dates, like \"away 4–6 Jan\"?",
+      ),
+    );
+  });
+
+  it("says when some of the dates don't exist, and records nothing", async () => {
+    const { fake, replies, watcher } = setUp({
+      readings: [{ kind: "unclear", problem: "impossible_dates" }],
+    });
+
+    await watcher.seen(post({ content: "away 32nd to 35th december" }));
+
+    expect(fake.values("Absences").map((row) => row[0])).toEqual(["Player", "Emberfall"]);
+    expect(replies.visible()).toEqual(
+      replyOn(
+        "500000000000000001",
+        "Some of those dates don't exist, so I haven't recorded anything. Could you edit your post to give real dates, like \"away 4–6 Jan\"?",
+      ),
+    );
+  });
+
+  it("says when a range ends before it starts, and records nothing", async () => {
+    const { replies, watcher } = setUp({
+      readings: [{ kind: "unclear", problem: "backwards_range" }],
+    });
+
+    await watcher.seen(post({ content: "away 20th to 15th jan" }));
+
+    expect(replies.visible()).toEqual(
+      replyOn(
+        "500000000000000001",
+        'That range ends before it starts, so I haven\'t recorded anything. Could you edit your post to give the dates in order, like "away 4–6 Jan"?',
       ),
     );
   });
@@ -372,7 +405,7 @@ describe("an edited post in the absences channel", () => {
     const { fake, watcher } = setUp({
       absences: recorded,
       watchedSince,
-      readings: [{ kind: "unclear" }],
+      readings: [{ kind: "unclear", problem: "no_days" }],
     });
 
     await watcher.seen(edit({ content: "away at some point" }));
@@ -474,7 +507,7 @@ describe("the bot's reply to a post", () => {
   it("is deleted when a post it asked about is edited into chat", async () => {
     const { replies, watcher } = setUp({
       watchedSince,
-      readings: [{ kind: "unclear" }, { kind: "not_absence" }],
+      readings: [{ kind: "unclear", problem: "no_days" }, { kind: "not_absence" }],
     });
 
     await watcher.seen(post({ content: "away for a bit" }));

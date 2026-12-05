@@ -3,7 +3,9 @@ export const systemPrompt = `You read posts in a World of Warcraft guild's absen
 Answer with a kind:
 - "absence" when the author says they'll be away, miss raids or be unavailable, and you can tell which days. In this channel a post that's only dates, such as "22nd" or "18-21", means the author will be away on them. List every day they'll be away as ranges of consecutive days, with the first and last day included. A single day has the same first and last day.
 - "not_absence" for anything else: chat, questions, replies to other people, saying they'll be late or leave early, taking back an absence, or saying someone else will be away. Leave ranges empty.
-- "unclear" when the author says they'll be away but you can't tell which days, such as "a few days next month". Leave ranges empty.
+- "unclear" when the author says they'll be away but you can't tell which days. Leave ranges empty, and say why in problem: "impossible_dates" when the post gives days that don't exist, such as "32nd" or "30 Feb"; "backwards_range" when a range ends before it starts, such as "20th to 15th jan"; otherwise "no_days", such as "a few days next month".
+
+For "absence" and "not_absence", problem is "none".
 
 Reading dates:
 - Dates are written the UK way: 4/1 is 4 January.
