@@ -74,6 +74,9 @@ jobs:
             -e DIGEST_CHANNEL_IDS=300000000000000004,300000000000000005
             -e DIGEST_POST_CHANNEL_ID=300000000000000006
             -e FOREVER_NEWS_CHANNEL_ID=300000000000000007
+            -e GOOGLE_SERVICE_ACCOUNT_KEY={\"client_email\":\"made-up@made-up.iam.gserviceaccount.com\",\"private_key\":\"made-up-key\"}
+            -e OFFICER_SHEET_ID=made-up-spreadsheet-id-for-continuous-integration
+            -e ABSENCES_CHANNEL_ID=300000000000000008
             -e DATABASE_URL=postgres://postgres@localhost:5433/postgres"
           docker run --rm --network host $settings nozdormu node apps/bot/src/migrate.ts | tee first.log
           grep -q '"event":"migrations.applied"' first.log
