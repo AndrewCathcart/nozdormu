@@ -33,11 +33,23 @@ const ukDate = new Intl.DateTimeFormat("en-GB", {
   day: "2-digit",
 });
 
-function ukToday(now: Date): string {
-  const parts = ukDate.formatToParts(now);
+function ukDay(time: Date): string {
+  const parts = ukDate.formatToParts(time);
   const part = (type: Intl.DateTimeFormatPartTypes): string =>
     parts.find((candidate) => candidate.type === type)?.value ?? "";
   return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+const freshEditMs = 10 * 60_000;
+
+function isAuthorEdit(post: ChannelPost, previousContent: string | undefined, now: Date): boolean {
+  if (post.editedAt === null) {
+    return false;
+  }
+  if (previousContent !== undefined) {
+    return previousContent !== post.content;
+  }
+  return now.getTime() - post.editedAt.getTime() <= freshEditMs;
 }
 
 function isIgnored(post: ChannelPost): boolean {
@@ -66,7 +78,7 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
   const reply = (post: ChannelPost, content: string): Promise<void> =>
     deps.publish(deps.channelId, {
       content,
-      message_reference: { message_id: post.id, fail_if_not_exists: false },
+      message_reference: { message_id: post.id, fail_if_not_exists: true },
       allowed_mentions: { parse: [], replied_user: false },
     });
 
@@ -74,7 +86,7 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
     change === "edited" ? deps.sheet.removeAbsences(post.id) : 0;
 
   const handle = async (post: ChannelPost, change: Change): Promise<Outcome> => {
-    const reading = await deps.read(post.content, ukToday(deps.now()));
+    const reading = await deps.read(post.content, ukDay(post.createdAt));
     if (reading.kind === "not_absence") {
       if ((await forgetEditedPost(post, change)) > 0) {
         await reply(post, removedReply);
@@ -138,7 +150,9 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
             ? Promise.resolve()
             : handleInTurn(post, "posted"),
         edited: (post, previousContent) =>
-          post.channelId !== deps.channelId || isIgnored(post) || previousContent === post.content
+          post.channelId !== deps.channelId ||
+          isIgnored(post) ||
+          !isAuthorEdit(post, previousContent, deps.now())
             ? Promise.resolve()
             : handleInTurn(post, "edited"),
         deleted: (deleted) =>

@@ -56,6 +56,17 @@ describe("findPlayer", () => {
     ]);
   });
 
+  it("formats a new Discord ID column as text, so an ID an officer types keeps every digit", async () => {
+    const { fake, sheet } = setUp([rosterHeading, ["Brightwhisker"]]);
+
+    await sheet.findPlayer({ ...author, nickname: "Brightwhisker" });
+
+    expect([fake.numberFormat("Roster", 1, 5), fake.numberFormat("Roster", 999, 5)]).toEqual([
+      { type: "TEXT" },
+      { type: "TEXT" },
+    ]);
+  });
+
   it("puts the author's ID in the existing Discord ID column", async () => {
     const { fake, sheet } = setUp([
       ["Player", "Discord ID", "Main"],

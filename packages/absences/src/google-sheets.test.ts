@@ -118,6 +118,28 @@ describe("createGoogleSheetsApi requests", () => {
     });
   });
 
+  it("reads a tab that isn't a grid, such as a chart moved to its own tab", async () => {
+    const fetch = fakeGoogle(() =>
+      json(200, {
+        sheets: [
+          { properties: { sheetId: 9, title: "Chart1" } },
+          {
+            properties: {
+              sheetId: 7,
+              title: "Absences",
+              gridProperties: { rowCount: 1000, columnCount: 26 },
+            },
+          },
+        ],
+      }),
+    );
+    const api = createGoogleSheetsApi({ fetch, key, now: () => now });
+
+    const tabs = await api.getSheets(spreadsheetId);
+
+    expect(tabs.sheets.map((sheet) => sheet.properties.title)).toEqual(["Chart1", "Absences"]);
+  });
+
   it("reads each tab's ID, title and size", async () => {
     const fetch = fakeGoogle(() =>
       json(200, {

@@ -32,12 +32,17 @@ function post(overrides: Partial<ChannelPost> = {}): ChannelPost {
     channelId: absencesChannelId,
     content: "made-up absence post",
     createdAt: new Date("2026-12-05T12:00:00Z"),
+    editedAt: null,
     author: { id: "600000000000000001", username: "made_up_user", globalName: null, bot: false },
     nickname: "Brightwhisker",
     fromWebhook: false,
     system: false,
     ...overrides,
   };
+}
+
+function edit(overrides: Partial<ChannelPost> = {}): ChannelPost {
+  return post({ editedAt: new Date("2026-12-05T12:00:04Z"), ...overrides });
 }
 
 interface SetUpOptions {
@@ -105,7 +110,7 @@ const replyTo = (messageId: string, content: string) => [
   absencesChannelId,
   {
     content,
-    message_reference: { message_id: messageId, fail_if_not_exists: false },
+    message_reference: { message_id: messageId, fail_if_not_exists: true },
     allowed_mentions: { parse: [], replied_user: false },
   },
 ];
@@ -132,10 +137,12 @@ describe("a new post in the absences channel", () => {
     ]);
   });
 
-  it("reads the post with today's date in the UK", async () => {
-    const { read, watcher } = setUp({ now: new Date("2027-06-30T23:30:00Z") });
+  it("reads the post's dates from the UK day it was posted", async () => {
+    const { read, watcher } = setUp({ now: new Date("2027-06-30T23:30:05Z") });
 
-    await watcher.posted(post({ content: "away tomorrow" }));
+    await watcher.posted(
+      post({ content: "away tomorrow", createdAt: new Date("2027-06-30T23:30:00Z") }),
+    );
 
     expect(read).toHaveBeenCalledWith("away tomorrow", "2027-07-01");
   });
@@ -211,7 +218,10 @@ describe("a new post in the absences channel", () => {
     await watcher.posted(post());
 
     expect(publish.mock.calls).toEqual([
-      replyTo("500000000000000001", "Sorry, I couldn't record this. Please tell an officer."),
+      replyTo(
+        "500000000000000001",
+        "Sorry, I couldn't read this just now. If it's an absence, please tell an officer.",
+      ),
     ]);
     expect(logger.error).toHaveBeenCalledWith(
       { event: "absences.failed", messageId: "500000000000000001", err: failure },
@@ -252,7 +262,7 @@ describe("an edited post in the absences channel", () => {
       readings: [away({ first: "2027-01-20", last: "2027-01-20" })],
     });
 
-    await watcher.edited(post({ content: "away on the 20th instead" }), "made-up absence post");
+    await watcher.edited(edit({ content: "away on the 20th instead" }), "made-up absence post");
 
     expect(fake.values("Absences")).toEqual([
       heading,
@@ -262,12 +272,55 @@ describe("an edited post in the absences channel", () => {
     expect(publish.mock.calls).toEqual([replyTo("500000000000000001", "Got it: away 20 Jan.")]);
   });
 
-  it("handles the edit when Discord no longer had the post's old text", async () => {
-    const { read, watcher } = setUp({ absences: recorded, watchedSince });
+  it("handles a fresh edit when Discord no longer had the post's old text, such as after a restart", async () => {
+    const { fake, publish, watcher } = setUp({
+      absences: recorded,
+      watchedSince,
+      readings: [away({ first: "2027-01-20", last: "2027-01-20" })],
+    });
+
+    await watcher.edited(edit({ content: "away on the 20th instead" }), undefined);
+
+    expect(fake.values("Absences")[1]).toEqual([
+      "Brightwhisker",
+      twentiethJan2027,
+      "",
+      "",
+      twentiethJan2027,
+      "500000000000000001",
+    ]);
+    expect(publish.mock.calls).toEqual([replyTo("500000000000000001", "Got it: away 20 Jan.")]);
+  });
+
+  it("ignores an update to a post its author never edited, such as a pin or a thread starting from it", async () => {
+    const { read, publish, watcher } = setUp({ absences: recorded, watchedSince });
 
     await watcher.edited(post(), undefined);
 
-    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it("ignores an update after a restart to a post edited long before, such as a pin", async () => {
+    const { read, watcher } = setUp({ absences: recorded, watchedSince });
+
+    await watcher.edited(edit({ editedAt: new Date("2026-12-05T11:30:00Z") }), undefined);
+
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("reads an edited post's dates from the UK day it was first posted", async () => {
+    const { read, watcher } = setUp({
+      watchedSince: new Date("2026-11-30T00:00:00Z"),
+      now: new Date("2026-12-05T12:00:05Z"),
+    });
+
+    await watcher.edited(
+      edit({ createdAt: new Date("2026-12-01T10:00:00Z"), content: "away tomorrow" }),
+      "away tmorrow",
+    );
+
+    expect(read).toHaveBeenCalledWith("away tomorrow", "2026-12-01");
   });
 
   it("removes the post's rows, and says so, when it no longer says the author is away", async () => {
@@ -277,7 +330,7 @@ describe("an edited post in the absences channel", () => {
       readings: [{ kind: "not_absence" }],
     });
 
-    await watcher.edited(post({ content: "scratch that, I can make it" }), "made-up absence post");
+    await watcher.edited(edit({ content: "scratch that, I can make it" }), "made-up absence post");
 
     expect(fake.values("Absences")).toEqual([
       heading,
@@ -292,13 +345,17 @@ describe("an edited post in the absences channel", () => {
   });
 
   it("stays quiet when a chat post is edited and is still chat", async () => {
-    const { fake, publish, watcher } = setUp({ watchedSince, readings: [{ kind: "not_absence" }] });
+    const { fake, read, publish, watcher } = setUp({
+      watchedSince,
+      readings: [{ kind: "not_absence" }],
+    });
 
     await watcher.edited(
-      post({ content: "anyone got two spare flasks?" }),
+      edit({ content: "anyone got two spare flasks?" }),
       "anyone got a spare flask?",
     );
 
+    expect(read).toHaveBeenCalledTimes(1);
     expect(fake.batches).toEqual([]);
     expect(publish).not.toHaveBeenCalled();
   });
@@ -310,7 +367,7 @@ describe("an edited post in the absences channel", () => {
       readings: [{ kind: "unclear" }],
     });
 
-    await watcher.edited(post({ content: "away at some point" }), "made-up absence post");
+    await watcher.edited(edit({ content: "away at some point" }), "made-up absence post");
 
     expect(fake.values("Absences").map((row) => row[0])).toEqual(["Player", "Emberfall"]);
     expect(publish).toHaveBeenCalledTimes(1);
@@ -320,7 +377,7 @@ describe("an edited post in the absences channel", () => {
     const { fake, watcher } = setUp({ absences: recorded, watchedSince });
 
     await watcher.edited(
-      post({ nickname: "Mossbeard", content: "away 4-6 Jan" }),
+      edit({ nickname: "Mossbeard", content: "away 4-6 Jan" }),
       "made-up absence post",
     );
 
@@ -330,7 +387,7 @@ describe("an edited post in the absences channel", () => {
   it("ignores an edit that leaves the text as it was, such as a link preview appearing", async () => {
     const { read, publish, watcher } = setUp({ absences: recorded, watchedSince });
 
-    await watcher.edited(post(), "made-up absence post");
+    await watcher.edited(edit(), "made-up absence post");
 
     expect(read).not.toHaveBeenCalled();
     expect(publish).not.toHaveBeenCalled();
@@ -340,7 +397,7 @@ describe("an edited post in the absences channel", () => {
     const { read, watcher } = setUp({ watchedSince });
 
     await watcher.edited(
-      post({ createdAt: new Date("2026-12-01T09:00:00Z"), content: "away 4-6 Jan (edited)" }),
+      edit({ createdAt: new Date("2026-12-01T09:00:00Z"), content: "away 4-6 Jan (edited)" }),
       "away 4-6 Jan",
     );
 
@@ -352,7 +409,7 @@ describe("an edited post in the absences channel", () => {
 
     await watcher.posted(post({ id: "500000000000000002", content: "made-up chat" }));
     await watcher.edited(
-      post({ createdAt: new Date("2026-12-01T09:00:00Z"), content: "away 4-6 Jan (edited)" }),
+      edit({ createdAt: new Date("2026-12-01T09:00:00Z"), content: "away 4-6 Jan (edited)" }),
       "away 4-6 Jan",
     );
 
@@ -399,7 +456,7 @@ describe("posts arriving close together", () => {
       .mockResolvedValueOnce(away({ first: "2027-01-20", last: "2027-01-20" }));
 
     const created = watcher.posted(post({ content: "away 4-6 Jan" }));
-    const edited = watcher.edited(post({ content: "away 20 Jan" }), "away 4-6 Jan");
+    const edited = watcher.edited(edit({ content: "away 20 Jan" }), "away 4-6 Jan");
     await vi.waitFor(() => {
       expect(read).toHaveBeenCalledTimes(1);
     });
@@ -417,7 +474,7 @@ describe("the first post after going live", () => {
     const { read, watcher } = setUp({ now: new Date("2026-12-05T12:00:05Z") });
 
     await watcher.posted(post({ createdAt: new Date("2026-12-05T12:00:00Z") }));
-    await watcher.edited(post({ content: "away 20 Jan" }), "made-up absence post");
+    await watcher.edited(edit({ content: "away 20 Jan" }), "made-up absence post");
 
     expect(read).toHaveBeenCalledTimes(2);
   });

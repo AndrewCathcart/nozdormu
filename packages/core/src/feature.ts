@@ -53,6 +53,7 @@ export interface ChannelPost {
   readonly channelId: string;
   readonly content: string;
   readonly createdAt: Date;
+  readonly editedAt: Date | null;
   readonly author: {
     readonly id: string;
     readonly username: string;

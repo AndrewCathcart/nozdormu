@@ -92,17 +92,22 @@ export function createAbsenceSheet(deps: AbsenceSheetDeps): AbsenceSheet {
   const readTab = async (title: string) => {
     const spreadsheet = await deps.api.getSheets(deps.spreadsheetId);
     const tab = spreadsheet.sheets.find((sheet) => sheet.properties.title === title);
-    if (tab === undefined) {
+    const grid = tab?.properties.gridProperties;
+    if (tab === undefined || grid === undefined) {
       throw new Error(`The officer sheet has no ${title} tab.`);
     }
     const read = await deps.api.batchGetValues(deps.spreadsheetId, [title]);
-    return { properties: tab.properties, rows: read.valueRanges[0]?.values ?? [] };
+    return {
+      sheetId: tab.properties.sheetId,
+      rowCount: grid.rowCount,
+      rows: read.valueRanges[0]?.values ?? [],
+    };
   };
 
   return {
     findPlayer: (author) =>
       oneAtATime(async () => {
-        const { properties, rows } = await readTab(rosterTitle);
+        const { sheetId, rowCount, rows } = await readTab(rosterTitle);
         const players = rows.slice(1).map((row, index) => ({ row, rowIndex: index + 1 }));
         const foundIdColumn = (rows[0] ?? []).findIndex((cell) => cell === discordIdHeading);
         const idColumn = foundIdColumn === -1 ? undefined : foundIdColumn;
@@ -125,7 +130,6 @@ export function createAbsenceSheet(deps: AbsenceSheetDeps): AbsenceSheet {
           return undefined;
         }
 
-        const { sheetId } = properties;
         const column = idColumn ?? Math.max(...rows.map((row) => row.length));
         const requests: SheetsRequest[] = [
           {
@@ -137,13 +141,28 @@ export function createAbsenceSheet(deps: AbsenceSheetDeps): AbsenceSheet {
           },
         ];
         if (idColumn === undefined) {
-          requests.unshift({
-            updateCells: {
-              start: { sheetId, rowIndex: 0, columnIndex: column },
-              rows: [{ values: [{ userEnteredValue: { stringValue: discordIdHeading } }] }],
-              fields: "userEnteredValue",
+          requests.unshift(
+            {
+              repeatCell: {
+                range: {
+                  sheetId,
+                  startRowIndex: 0,
+                  endRowIndex: rowCount,
+                  startColumnIndex: column,
+                  endColumnIndex: column + 1,
+                },
+                cell: { userEnteredFormat: { numberFormat: { type: "TEXT" } } },
+                fields: "userEnteredFormat.numberFormat",
+              },
             },
-          });
+            {
+              updateCells: {
+                start: { sheetId, rowIndex: 0, columnIndex: column },
+                rows: [{ values: [{ userEnteredValue: { stringValue: discordIdHeading } }] }],
+                fields: "userEnteredValue",
+              },
+            },
+          );
         }
         await deps.api.batchUpdate(deps.spreadsheetId, { requests });
         return cellText(byName.row[0]);
@@ -151,8 +170,7 @@ export function createAbsenceSheet(deps: AbsenceSheetDeps): AbsenceSheet {
 
     recordAbsences: (messageId, player, ranges) =>
       oneAtATime(async () => {
-        const { properties, rows } = await readTab(absencesTitle);
-        const { sheetId } = properties;
+        const { sheetId, rowCount, rows } = await readTab(absencesTitle);
         const heading = rows[0]?.[messageIdColumn];
         if (heading !== undefined && heading !== "" && heading !== messageIdHeading) {
           throw new Error(
@@ -164,7 +182,7 @@ export function createAbsenceSheet(deps: AbsenceSheetDeps): AbsenceSheet {
         const targetRows = ranges.map(
           (_, index) => ownRows[index] ?? firstFreeRow + index - ownRows.length,
         );
-        const missingRows = Math.max(...targetRows, 0) + 1 - properties.gridProperties.rowCount;
+        const missingRows = Math.max(...targetRows, 0) + 1 - rowCount;
 
         const requests: SheetsRequest[] = [];
         if (heading !== messageIdHeading) {
@@ -226,11 +244,11 @@ export function createAbsenceSheet(deps: AbsenceSheetDeps): AbsenceSheet {
 
     removeAbsences: (messageId) =>
       oneAtATime(async () => {
-        const { properties, rows } = await readTab(absencesTitle);
+        const { sheetId, rows } = await readTab(absencesTitle);
         const ownRows = rowsOfMessage(rows, messageId);
         if (ownRows.length > 0) {
           await deps.api.batchUpdate(deps.spreadsheetId, {
-            requests: deleteRows(properties.sheetId, ownRows),
+            requests: deleteRows(sheetId, ownRows),
           });
         }
         return ownRows.length;

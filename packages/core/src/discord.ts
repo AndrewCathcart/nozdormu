@@ -122,6 +122,7 @@ function channelPostOf(message: Message): ChannelPost {
     channelId: message.channelId,
     content: message.content,
     createdAt: message.createdAt,
+    editedAt: message.editedAt,
     author: {
       id: message.author.id,
       username: message.author.username,
@@ -162,6 +163,12 @@ export function routeChannelPosts(
     watcherOf(message.channelId)
       ?.deleted({ id: message.id, channelId: message.channelId })
       .catch(failed(message.id));
+  });
+  client.on(Events.MessageBulkDelete, (messages, channel) => {
+    const watcher = watcherOf(channel.id);
+    for (const id of messages.keys()) {
+      watcher?.deleted({ id, channelId: channel.id }).catch(failed(id));
+    }
   });
 }
 

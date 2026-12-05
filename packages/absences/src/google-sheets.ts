@@ -20,7 +20,7 @@ export interface BatchGetValuesResponse {
 export interface SheetProperties {
   readonly sheetId: number;
   readonly title: string;
-  readonly gridProperties: { readonly rowCount: number; readonly columnCount: number };
+  readonly gridProperties?: { readonly rowCount: number; readonly columnCount: number } | undefined;
 }
 
 export interface SpreadsheetSheets {
@@ -29,17 +29,27 @@ export interface SpreadsheetSheets {
 
 export type ExtendedValue = { readonly stringValue: string } | { readonly numberValue: number };
 
+export type NumberFormat =
+  | { readonly type: "DATE"; readonly pattern: string }
+  | { readonly type: "TEXT" };
+
 export interface CellData {
   readonly userEnteredValue?: ExtendedValue;
-  readonly userEnteredFormat?: {
-    readonly numberFormat: { readonly type: "DATE"; readonly pattern: string };
-  };
+  readonly userEnteredFormat?: { readonly numberFormat: NumberFormat };
 }
 
 export interface GridCoordinate {
   readonly sheetId: number;
   readonly rowIndex: number;
   readonly columnIndex: number;
+}
+
+export interface GridRange {
+  readonly sheetId: number;
+  readonly startRowIndex: number;
+  readonly endRowIndex: number;
+  readonly startColumnIndex: number;
+  readonly endColumnIndex: number;
 }
 
 export interface DimensionRange {
@@ -54,6 +64,13 @@ export type SheetsRequest =
       readonly updateCells: {
         readonly start: GridCoordinate;
         readonly rows: readonly { readonly values: readonly CellData[] }[];
+        readonly fields: string;
+      };
+    }
+  | {
+      readonly repeatCell: {
+        readonly range: GridRange;
+        readonly cell: CellData;
         readonly fields: string;
       };
     }
@@ -114,7 +131,7 @@ const spreadsheetSheets = z.object({
       properties: z.object({
         sheetId: z.number(),
         title: z.string(),
-        gridProperties: z.object({ rowCount: z.number(), columnCount: z.number() }),
+        gridProperties: z.object({ rowCount: z.number(), columnCount: z.number() }).optional(),
       }),
     }),
   ),

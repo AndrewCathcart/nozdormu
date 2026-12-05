@@ -2,6 +2,7 @@ import type {
   BatchUpdateBody,
   CellData,
   CellValue,
+  NumberFormat,
   SheetsApi,
   SheetsRequest,
 } from "./google-sheets.ts";
@@ -19,7 +20,7 @@ interface TabState {
   readonly title: string;
   readonly sheetId: number;
   cells: (CellValue | undefined)[][];
-  formats: (string | undefined)[][];
+  formats: (NumberFormat | undefined)[][];
   columnCount: number;
   hiddenColumns: Set<number>;
   readonly lastDayFormulaColumn: number | undefined;
@@ -34,7 +35,7 @@ export interface FakeSheets {
     title: string,
     rowIndex: number,
     columnIndex: number,
-  ) => string | undefined;
+  ) => NumberFormat | undefined;
   readonly hiddenColumns: (title: string) => number[];
   readonly rowCount: (title: string) => number;
 }
@@ -130,10 +131,29 @@ function applyRequest(tabs: Map<number, TabState>, request: SheetsRequest): void
           cellsRow[columnIndex] = cellValueOf(cell);
         }
         if (writesFormat) {
-          formatsRow[columnIndex] = cell.userEnteredFormat?.numberFormat.pattern;
+          formatsRow[columnIndex] = cell.userEnteredFormat?.numberFormat;
         }
       });
     });
+    return;
+  }
+  if ("repeatCell" in request) {
+    const { range, cell, fields } = request.repeatCell;
+    const tab = tabOf(range.sheetId);
+    if (fields !== "userEnteredFormat.numberFormat") {
+      throw invalid(`the fake only repeats number formats, not "${fields}"`);
+    }
+    if (range.endRowIndex > tab.formats.length || range.endColumnIndex > tab.columnCount) {
+      throw invalid("the range to repeat is outside the grid");
+    }
+    for (let rowIndex = range.startRowIndex; rowIndex < range.endRowIndex; rowIndex += 1) {
+      const formatsRow = tab.formats[rowIndex];
+      for (let column = range.startColumnIndex; column < range.endColumnIndex; column += 1) {
+        if (formatsRow !== undefined) {
+          formatsRow[column] = cell.userEnteredFormat?.numberFormat;
+        }
+      }
+    }
     return;
   }
   if ("deleteDimension" in request) {
@@ -206,7 +226,7 @@ export function createFakeSheets(spreadsheetId: string, tabs: readonly FakeTab[]
           title: tab.title,
           sheetId: tab.sheetId,
           cells,
-          formats: Array.from({ length: rowCount }, () => emptyRow<string>(columnCount)),
+          formats: Array.from({ length: rowCount }, () => emptyRow<NumberFormat>(columnCount)),
           columnCount,
           hiddenColumns: new Set(
             tab.lastDayFormulaColumn === undefined ? [] : [tab.lastDayFormulaColumn],

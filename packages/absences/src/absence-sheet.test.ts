@@ -6,7 +6,7 @@ import type { CellValue } from "./google-sheets.ts";
 const spreadsheetId = "made-up-officer-sheet";
 const officersHeading = ["Player", "First day away", "Last day away", "Note"];
 const heading = [...officersHeading, "Last day (calc)", "Message ID"];
-const dateFormat = "ddd d mmm yyyy";
+const dateFormat = { type: "DATE", pattern: "ddd d mmm yyyy" };
 
 const christmasEve2026 = 46380;
 const fourthJan2027 = 46391;
