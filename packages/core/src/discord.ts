@@ -135,6 +135,24 @@ function channelPostOf(message: Message): ChannelPost {
   };
 }
 
+const recentPostLimit = 50;
+
+async function recentPostsIn(client: Client<true>, channelId: string): Promise<ChannelPost[]> {
+  const channel = await client.channels.fetch(channelId);
+  if (channel === null || !channel.isTextBased() || channel.isDMBased()) {
+    throw new Error(`Channel ${channelId} isn't a server text channel.`);
+  }
+  const messages = await channel.messages.fetch({ limit: recentPostLimit });
+  const posts = await Promise.all(
+    messages.map(async (message) => {
+      const member =
+        message.member ?? (await message.guild.members.fetch(message.author.id).catch(() => null));
+      return { ...channelPostOf(message), nickname: member?.nickname ?? null };
+    }),
+  );
+  return posts.toSorted((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+}
+
 export function routeChannelPosts(
   client: Client,
   watchers: readonly ChannelWatcher[],
@@ -151,13 +169,23 @@ export function routeChannelPosts(
       );
     };
 
-  client.on(Events.MessageCreate, (message) => {
-    watcherOf(message.channelId)?.posted(channelPostOf(message)).catch(failed(message.id));
+  client.once(Events.ClientReady, (ready) => {
+    for (const watcher of watchers) {
+      recentPostsIn(ready, watcher.channelId)
+        .then((posts) => watcher.started(posts))
+        .catch((error: unknown) => {
+          logger.error(
+            { event: "channel_post.catch_up_failed", channelId: watcher.channelId, err: error },
+            "Couldn't read back a watched channel's recent posts",
+          );
+        });
+    }
   });
-  client.on(Events.MessageUpdate, (previous, updated) => {
-    watcherOf(updated.channelId)
-      ?.edited(channelPostOf(updated), previous.partial ? undefined : previous.content)
-      .catch(failed(updated.id));
+  client.on(Events.MessageCreate, (message) => {
+    watcherOf(message.channelId)?.seen(channelPostOf(message)).catch(failed(message.id));
+  });
+  client.on(Events.MessageUpdate, (_previous, updated) => {
+    watcherOf(updated.channelId)?.seen(channelPostOf(updated)).catch(failed(updated.id));
   });
   client.on(Events.MessageDelete, (message) => {
     watcherOf(message.channelId)

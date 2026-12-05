@@ -1,5 +1,7 @@
 export { createAbsenceChannelStore } from "./absence-channels.ts";
 export type { AbsenceChannelStore } from "./absence-channels.ts";
+export { createAbsencePostStore } from "./absence-posts.ts";
+export type { AbsencePostStore } from "./absence-posts.ts";
 export { createClaudeAbsenceReader } from "./absence-reader.ts";
 export type { AbsenceReader, AbsenceReading } from "./absence-reader.ts";
 export { createAbsenceSheet } from "./absence-sheet.ts";

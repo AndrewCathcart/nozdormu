@@ -1,10 +1,12 @@
 import Anthropic from "@anthropic-ai/sdk";
 import {
   type AbsenceChannelStore,
+  type AbsencePostStore,
   type AbsenceReader,
   type AbsenceSheet,
   createAbsenceChannelStore,
   createAbsenceFeature,
+  createAbsencePostStore,
   createAbsenceSheet,
   createClaudeAbsenceReader,
   createGoogleSheetsApi,
@@ -107,6 +109,7 @@ export interface FeatureDeps {
   readonly readAbsence: AbsenceReader;
   readonly absenceSheet: AbsenceSheet;
   readonly absenceChannels: AbsenceChannelStore;
+  readonly absencePosts: AbsencePostStore;
 }
 
 export function createFeatureDeps(
@@ -146,6 +149,7 @@ export function createFeatureDeps(
       spreadsheetId: config.absences.officerSheetId,
     }),
     absenceChannels: createAbsenceChannelStore(db),
+    absencePosts: createAbsencePostStore(db),
   };
 }
 
@@ -213,6 +217,7 @@ export function createFeatures(deps: FeatureDeps): Feature[] {
       read: deps.readAbsence,
       sheet: deps.absenceSheet,
       watchedChannels: deps.absenceChannels,
+      posts: deps.absencePosts,
       publish: deps.publish,
       now: deps.now,
       logger: deps.logger,

@@ -1,6 +1,7 @@
 import type { ChannelPost, ChannelPublisher, Feature, Logger } from "@nozdormu/core";
 import type { AbsenceChannelStore } from "./absence-channels.ts";
-import type { AbsenceReader } from "./absence-reader.ts";
+import type { AbsencePostStore } from "./absence-posts.ts";
+import type { AbsenceReader, AbsenceReading } from "./absence-reader.ts";
 import type { AbsenceSheet } from "./absence-sheet.ts";
 import {
   failedReply,
@@ -15,16 +16,16 @@ export interface AbsenceFeatureDeps {
   readonly read: AbsenceReader;
   readonly sheet: AbsenceSheet;
   readonly watchedChannels: AbsenceChannelStore;
+  readonly posts: AbsencePostStore;
   readonly publish: ChannelPublisher;
   readonly now: () => Date;
   readonly logger: Pick<Logger, "info" | "error">;
 }
 
-type Change = "posted" | "edited";
-
 type Outcome =
-  | { readonly outcome: "recorded"; readonly ranges: number }
-  | { readonly outcome: "chat" | "unclear" | "not_on_roster" | "removed" };
+  | { readonly outcome: "recorded"; readonly ranges: number; readonly reply: string }
+  | { readonly outcome: "removed" | "unclear" | "not_on_roster"; readonly reply: string }
+  | { readonly outcome: "chat" | "superseded" };
 
 const ukDate = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Europe/London",
@@ -38,18 +39,6 @@ function ukDay(time: Date): string {
   const part = (type: Intl.DateTimeFormatPartTypes): string =>
     parts.find((candidate) => candidate.type === type)?.value ?? "";
   return `${part("year")}-${part("month")}-${part("day")}`;
-}
-
-const freshEditMs = 10 * 60_000;
-
-function isAuthorEdit(post: ChannelPost, previousContent: string | undefined, now: Date): boolean {
-  if (post.editedAt === null) {
-    return false;
-  }
-  if (previousContent !== undefined) {
-    return previousContent !== post.content;
-  }
-  return now.getTime() - post.editedAt.getTime() <= freshEditMs;
 }
 
 function isIgnored(post: ChannelPost): boolean {
@@ -82,101 +71,120 @@ export function createAbsenceFeature(deps: AbsenceFeatureDeps): Feature {
       allowed_mentions: { parse: [], replied_user: false },
     });
 
-  const forgetEditedPost = async (post: ChannelPost, change: Change): Promise<number> =>
-    change === "edited" ? deps.sheet.removeAbsences(post.id) : 0;
-
-  const handle = async (post: ChannelPost, change: Change): Promise<Outcome> => {
-    const reading = await deps.read(post.content, ukDay(post.createdAt));
-    if (reading.kind === "not_absence") {
-      if ((await forgetEditedPost(post, change)) > 0) {
-        await reply(post, removedReply);
-        return { outcome: "removed" };
+  const changeSheet = (post: ChannelPost, version: Date, reading: AbsenceReading) =>
+    deps.posts.exclusively(async (): Promise<Outcome> => {
+      if (!(await deps.posts.isNewest(post.id, version))) {
+        return { outcome: "superseded" };
       }
-      return { outcome: "chat" };
-    }
-    if (reading.kind === "unclear") {
-      await forgetEditedPost(post, change);
-      await reply(post, unclearReply);
-      return { outcome: "unclear" };
-    }
-    const player = await deps.sheet.findPlayer({
-      id: post.author.id,
-      nickname: post.nickname,
-      globalName: post.author.globalName,
-      username: post.author.username,
+      const removeEarlierRows = async (): Promise<number> =>
+        post.editedAt === null ? 0 : deps.sheet.removeAbsences(post.id);
+      if (reading.kind === "not_absence") {
+        return (await removeEarlierRows()) > 0
+          ? { outcome: "removed", reply: removedReply }
+          : { outcome: "chat" };
+      }
+      if (reading.kind === "unclear") {
+        await removeEarlierRows();
+        return { outcome: "unclear", reply: unclearReply };
+      }
+      const player = await deps.sheet.findPlayer({
+        id: post.author.id,
+        nickname: post.nickname,
+        globalName: post.author.globalName,
+        username: post.author.username,
+      });
+      if (player === undefined) {
+        await removeEarlierRows();
+        return { outcome: "not_on_roster", reply: notOnRosterReply };
+      }
+      await deps.sheet.recordAbsences(post.id, player, reading.ranges);
+      return {
+        outcome: "recorded",
+        ranges: reading.ranges.length,
+        reply: recordedReply(reading.ranges),
+      };
     });
-    if (player === undefined) {
-      await forgetEditedPost(post, change);
-      await reply(post, notOnRosterReply);
-      return { outcome: "not_on_roster" };
+
+  const handle = async (post: ChannelPost, version: Date): Promise<void> => {
+    const result: Outcome = (await deps.posts.isNewest(post.id, version))
+      ? await changeSheet(post, version, await deps.read(post.content, ukDay(post.createdAt)))
+      : { outcome: "superseded" };
+    if ("reply" in result) {
+      await reply(post, result.reply);
     }
-    await deps.sheet.recordAbsences(post.id, player, reading.ranges);
-    await reply(post, recordedReply(reading.ranges));
-    return { outcome: "recorded", ranges: reading.ranges.length };
+    deps.logger.info(
+      {
+        event: "absences.handled",
+        messageId: post.id,
+        edited: post.editedAt !== null,
+        outcome: result.outcome,
+        ...(result.outcome === "recorded" ? { ranges: result.ranges } : {}),
+      },
+      "Handled an absences post",
+    );
   };
 
-  const handleInTurn = (post: ChannelPost, change: Change): Promise<void> =>
-    inTurn(async () => {
-      try {
-        const since = await watchedSince(change === "posted" ? post.createdAt : deps.now());
-        if (change === "edited" && post.createdAt < since) {
-          return;
-        }
-        const result = await handle(post, change);
-        deps.logger.info(
-          { event: "absences.handled", messageId: post.id, change, ...result },
-          "Handled an absences post",
-        );
-      } catch (error) {
-        deps.logger.error(
-          { event: "absences.failed", messageId: post.id, err: error },
-          "Couldn't handle an absences post",
-        );
-        await reply(post, failedReply).catch((replyError: unknown) => {
-          deps.logger.error(
-            { event: "absences.reply_failed", messageId: post.id, err: replyError },
-            "Couldn't say an absences post failed",
-          );
-        });
+  const take = async (post: ChannelPost, startingFrom: Date): Promise<void> => {
+    if (post.channelId !== deps.channelId || isIgnored(post)) {
+      return;
+    }
+    try {
+      const since = await watchedSince(startingFrom);
+      const version = post.editedAt ?? post.createdAt;
+      if (post.createdAt < since || !(await deps.posts.claim(post.id, version))) {
+        return;
       }
-    });
+      await inTurn(() => handle(post, version));
+    } catch (error) {
+      deps.logger.error(
+        { event: "absences.failed", messageId: post.id, err: error },
+        "Couldn't handle an absences post",
+      );
+      await reply(post, failedReply).catch((replyError: unknown) => {
+        deps.logger.error(
+          { event: "absences.reply_failed", messageId: post.id, err: replyError },
+          "Couldn't say an absences post failed",
+        );
+      });
+    }
+  };
 
   return {
     watchers: [
       {
         channelId: deps.channelId,
-        posted: (post) =>
-          post.channelId !== deps.channelId || isIgnored(post)
-            ? Promise.resolve()
-            : handleInTurn(post, "posted"),
-        edited: (post, previousContent) =>
-          post.channelId !== deps.channelId ||
-          isIgnored(post) ||
-          !isAuthorEdit(post, previousContent, deps.now())
-            ? Promise.resolve()
-            : handleInTurn(post, "edited"),
-        deleted: (deleted) =>
-          deleted.channelId !== deps.channelId
-            ? Promise.resolve()
-            : inTurn(async () => {
-                try {
-                  const removed = await deps.sheet.removeAbsences(deleted.id);
-                  deps.logger.info(
-                    {
-                      event: "absences.handled",
-                      messageId: deleted.id,
-                      change: "deleted",
-                      removed,
-                    },
-                    "Handled an absences post",
-                  );
-                } catch (error) {
-                  deps.logger.error(
-                    { event: "absences.failed", messageId: deleted.id, err: error },
-                    "Couldn't handle an absences post",
-                  );
-                }
-              }),
+        started: async (recentPosts) => {
+          await watchedSince(deps.now());
+          const oldestFirst = recentPosts.toSorted(
+            (a, b) => a.createdAt.getTime() - b.createdAt.getTime(),
+          );
+          for (const post of oldestFirst) {
+            await take(post, deps.now());
+          }
+        },
+        seen: (post) => take(post, post.editedAt === null ? post.createdAt : deps.now()),
+        deleted: async (deleted) => {
+          if (deleted.channelId !== deps.channelId) {
+            return;
+          }
+          try {
+            await deps.posts.markDeleted(deleted.id, deps.now());
+            await inTurn(async () => {
+              const removed = await deps.posts.exclusively(() =>
+                deps.sheet.removeAbsences(deleted.id),
+              );
+              deps.logger.info(
+                { event: "absences.handled", messageId: deleted.id, deleted: true, removed },
+                "Handled an absences post",
+              );
+            });
+          } catch (error) {
+            deps.logger.error(
+              { event: "absences.failed", messageId: deleted.id, err: error },
+              "Couldn't handle an absences post",
+            );
+          }
+        },
       },
     ],
   };

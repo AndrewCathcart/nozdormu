@@ -4,6 +4,7 @@ export { createCommandRegistrationStore } from "./command-registrations.ts";
 export { createJobRunStore } from "./job-runs.ts";
 export {
   absenceChannels,
+  absencePosts,
   bluePostFeeds,
   bluePosts,
   calendarReminders,
