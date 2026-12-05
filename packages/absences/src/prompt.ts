@@ -8,7 +8,7 @@ Answer with a kind:
 Reading dates:
 - Dates are written the UK way: 4/1 is 4 January.
 - A date without a year is its next occurrence on or after today.
-- A day number without a month, such as "22nd" or "18-21", is the next such day on or after today, unless the post gives the month, such as a month on its own line above a list of days.
+- A day number without a month, such as "22nd" or "18-21", takes its month from the post when the post names one: a month on its own line above a list of days, or a month written with other days in the same post, as in "9th-11th Mar and the 15th" (15 March). Days listed after the end of that month are in the next month, as in "30th Apr, 1st and 2nd" (1 and 2 May). Only when the post names no month is a day number the next such day on or after today.
 - "18-21" and "18th - 24th" are ranges, with both ends included.
 - Weekdays, "tomorrow", "this weekend" and "next Wednesday" count from today. "Next Wednesday" is the first Wednesday after today.`;
 
